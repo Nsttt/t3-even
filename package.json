@@ -1,0 +1,42 @@
+{
+  "name": "t3-even",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Glanceable T3 Code inbox for Even Realities G2 glasses",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nsttt/t3-even.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "vite build && node src/bridge/main.ts",
+    "dev": "node src/bridge/main.ts --dev",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "simulator": "evenhub-simulator"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-simulator": "^0.9.5",
+    "@types/node": "^26.6.5",
+    "@types/qrcode-terminal": "^0.12.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
+  },
+  "bin": {
+    "t3-even": "./src/bridge/main.ts"
+  },
+  "prettier": {
+    "printWidth": 120
+  }
+}

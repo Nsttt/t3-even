@@ -1,0 +1,33 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const stateDir = process.env.T3_EVEN_HOME ?? join(homedir(), ".config", "t3-even");
+
+function path(name: string): string {
+  return join(stateDir, name);
+}
+
+export function readJson<T>(name: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(path(name), "utf8")) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+// Holds the T3 credential and the glasses key, so only this user may read it.
+export function writeJson(name: string, value: unknown): void {
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  writeFileSync(path(name), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** The secret the glasses send with every API call; generated once and reused. */
+export function glassesKey(): string {
+  const saved = readJson<{ key: string }>("glasses.json");
+  if (saved?.key) return saved.key;
+  const key = randomBytes(24).toString("base64url");
+  writeJson("glasses.json", { key });
+  return key;
+}
