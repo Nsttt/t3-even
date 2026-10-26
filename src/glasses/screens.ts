@@ -39,8 +39,9 @@ export interface AppState {
 const HEADER_HEIGHT = 36;
 const BODY_Y = 40;
 const BODY_HEIGHT = 288 - BODY_Y;
-// About eight lines of the firmware font fit under the header.
-export const PAGE_CHARS = 340;
+// The firmware font fits nine lines of about 60 characters under the header; leave a margin.
+const LINE_CHARS = 56;
+const PAGE_LINES = 8;
 
 const header = (content: string): TextBox => ({
   id: 1,
@@ -67,7 +68,7 @@ export function threadPages(view: ThreadView): string[] {
   if (view.entry.attention === "running") parts.push(`${GLYPH.running} Still working...`);
   if (view.prompt) parts.push(`> ${clip(plainText(view.prompt).replace(/\s+/g, " "), 120)}`);
   parts.push(view.reply ? plainText(view.reply) : "No reply yet.");
-  return paginate(parts.join("\n\n"), PAGE_CHARS);
+  return paginate(parts.join("\n\n"), LINE_CHARS, PAGE_LINES);
 }
 
 export function currentQuestion(state: AppState): Question | null {
@@ -114,7 +115,7 @@ export function buildPage(state: AppState): Page {
     };
   }
   return {
-    texts: [header(title), { ...body(clip(question.question, 200)), height: 96, capture: false }],
+    texts: [header(title), { ...body(clip(question.question, 160)), height: 96, capture: false }],
     list: {
       id: 3,
       name: "options",

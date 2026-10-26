@@ -13,25 +13,34 @@ const entry = (overrides: Partial<InboxEntry> = {}): InboxEntry => ({
 });
 
 describe("paginate", () => {
-  it("keeps every word across pages that fit the limit", () => {
+  it("keeps every word across pages that fit the line budget", () => {
     const text = Array.from({ length: 120 }, (_, index) => `word${index}`).join(" ");
-    const pages = paginate(text, 100);
-    expect(pages.every((page) => page.length <= 100)).toBe(true);
-    expect(pages.join(" ").split(" ")).toEqual(text.split(" "));
+    const pages = paginate(text, 30, 4);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) {
+      const rows = page.split("\n");
+      expect(rows.length).toBeLessThanOrEqual(4);
+      expect(rows.every((row) => row.length <= 30)).toBe(true);
+    }
+    expect(pages.join(" ").split(/\s+/)).toEqual(text.split(" "));
   });
 
-  it("breaks at a paragraph before a sentence or word", () => {
-    const first = "First paragraph sentence one. Sentence two.";
-    const pages = paginate(`${first}\n\nSecond paragraph that pushes past the limit.`, 60);
-    expect(pages[0]).toBe(first);
+  it("counts blank lines between paragraphs against the page", () => {
+    const pages = paginate("One.\n\nTwo.\n\nThree.\n\nFour.", 40, 4);
+    expect(pages).toEqual(["One.\n\nTwo.", "Three.\n\nFour."]);
   });
 
-  it("hard-cuts text without breaks", () => {
-    expect(paginate("x".repeat(25), 10)).toEqual(["x".repeat(10), "x".repeat(10), "x".repeat(5)]);
+  it("breaks at a paragraph rather than mid-paragraph when one is near the end", () => {
+    const pages = paginate("a\nb\nc\n\nd\ne\nf", 40, 5);
+    expect(pages).toEqual(["a\nb\nc", "d\ne\nf"]);
+  });
+
+  it("hard-cuts words longer than a line", () => {
+    expect(paginate("x".repeat(25), 10, 2)).toEqual([`${"x".repeat(10)}\n${"x".repeat(10)}`, "x".repeat(5)]);
   });
 
   it("returns one empty page for empty text", () => {
-    expect(paginate("   ", 10)).toEqual([""]);
+    expect(paginate("   ", 10, 4)).toEqual([""]);
   });
 });
 

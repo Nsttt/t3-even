@@ -37,28 +37,49 @@ export function plainText(markdown: string): string {
     .trim();
 }
 
-const BREAKS = ["\n\n", "\n", ". ", " "] as const;
-
-/** Splits text into pages of at most `max` characters, preferring paragraph, line, sentence, then word breaks. */
-export function paginate(text: string, max: number): string[] {
+/**
+ * Splits text into pages of at most `lines` display lines, wrapping words at `width` characters.
+ * Counting lines, not characters, keeps blank lines between paragraphs from pushing text off the lens.
+ */
+export function paginate(text: string, width: number, lines: number): string[] {
+  const rows = text
+    .trim()
+    .split("\n")
+    .flatMap((line) => wrap(line, width));
   const pages: string[] = [];
-  let rest = text.trim();
-  while (rest.length > max) {
-    const window = rest.slice(0, max + 1);
-    let cut = -1;
-    for (const separator of BREAKS) {
-      const index = window.lastIndexOf(separator);
-      if (index >= max / 2) {
-        cut = separator === ". " ? index + 1 : index;
-        break;
-      }
+  let start = 0;
+  while (start < rows.length) {
+    let end = Math.min(start + lines, rows.length);
+    if (end < rows.length) {
+      const blank = rows.lastIndexOf("", end);
+      if (blank > start + lines / 2) end = blank;
     }
-    if (cut <= 0) cut = max;
-    pages.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
+    pages.push(rows.slice(start, end).join("\n").trimEnd());
+    start = end;
+    while (rows[start] === "") start++;
   }
-  if (rest.length > 0 || pages.length === 0) pages.push(rest);
-  return pages;
+  return pages.length > 0 ? pages : [""];
+}
+
+function wrap(line: string, width: number): string[] {
+  const rows: string[] = [];
+  let row = "";
+  for (let word of line.trimEnd().split(" ")) {
+    while (word.length > width) {
+      if (row) rows.push(row);
+      row = "";
+      rows.push(word.slice(0, width));
+      word = word.slice(width);
+    }
+    if (row && row.length + 1 + word.length > width) {
+      rows.push(row);
+      row = word;
+    } else {
+      row = row ? `${row} ${word}` : word;
+    }
+  }
+  rows.push(row);
+  return rows;
 }
 
 export function inboxLabel(entry: InboxEntry): string {

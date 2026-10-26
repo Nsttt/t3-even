@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { InboxEntry, ThreadView } from "../shared/model.ts";
 import { navigate } from "./navigation.ts";
-import { buildPage, diffPage, PAGE_CHARS, type AppState } from "./screens.ts";
+import { buildPage, diffPage, type AppState } from "./screens.ts";
 
 const entry: InboxEntry = {
   threadId: "t1",
@@ -15,7 +15,7 @@ const entry: InboxEntry = {
 const view: ThreadView = {
   entry,
   prompt: "Fix it",
-  reply: "word ".repeat(PAGE_CHARS / 2),
+  reply: "word ".repeat(200),
   question: {
     requestId: "r1",
     questions: [
