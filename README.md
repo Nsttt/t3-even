@@ -2,6 +2,8 @@
 
 A glanceable [T3 Code](https://github.com/pingdotgg/t3code) inbox for Even Realities G2 glasses. It shows which agents finished, failed, are still working, or are waiting on you. You can read the latest reply and answer an agent's multiple-choice questions with the ring or the temple touchpads.
 
+![The t3-even inbox on the glasses, with a question, an approval, a failure, a finished thread, and one still working](docs/inbox.png)
+
 ```
 [G2 glasses] ←BLE→ [Even app WebView on iPhone] ←Tailscale/LAN→ [t3-even bridge on your Mac] ←MCP→ [T3 server]
 ```
@@ -34,6 +36,10 @@ Once it's running, the bridge prints a URL and QR code. In the Even app, open Ev
 | Thread   | Answer question / next page | Next or previous page | Back         |
 | Question | Pick option                 | Move selection        | Back         |
 
+| Thread                                                         | Question                                            | Long reply                                       |
+| -------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------ |
+| ![A thread with the agent's question flagged](docs/thread.png) | ![Answering an agent's question](docs/question.png) | ![A long reply split into pages](docs/reply.png) |
+
 Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed or stopped, `●` finished, `◐` working. The inbox shows unsettled, unsnoozed top-level threads across all projects; settling a thread in T3 removes it.
 
 ## Limits
@@ -60,6 +66,7 @@ Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed o
 pnpm dev                                   # bridge + Vite hot reload
 pnpm simulator "http://127.0.0.1:7373/?k=<key>"   # Even Hub simulator
 pnpm test && pnpm typecheck
+pnpm screenshots                           # regenerate docs/*.png from made-up threads (needs ImageMagick)
 ```
 
 Opened in a normal browser, the page shows a text preview of what the glasses display. `src/glasses/screens.ts` and `src/glasses/navigation.ts` hold the display and input logic as pure functions; `src/glasses/main.ts` is the only code that touches the Even Hub SDK.

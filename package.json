@@ -18,7 +18,8 @@
     "build": "vite build",
     "test": "vitest run",
     "typecheck": "tsc",
-    "simulator": "evenhub-simulator"
+    "simulator": "evenhub-simulator",
+    "screenshots": "vite build && node scripts/screenshots.ts"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",
