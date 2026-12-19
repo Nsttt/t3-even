@@ -2,6 +2,7 @@
 export type Attention = "question" | "approval" | "failed" | "done" | "running";
 
 export interface InboxEntry {
+  readonly machine?: string;
   readonly threadId: string;
   readonly projectTitle: string;
   readonly title: string;
@@ -11,6 +12,7 @@ export interface InboxEntry {
 }
 
 export interface InboxSnapshot {
+  readonly unavailable?: readonly string[];
   readonly entries: ReadonlyArray<InboxEntry>;
   /** Set while the bridge cannot reach T3; the last good entries are kept. */
   readonly error: string | null;

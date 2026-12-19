@@ -1,12 +1,16 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer, type ServerOptions } from "node:https";
 import { extname, join, normalize, sep } from "node:path";
 import type { Answers } from "../shared/model.ts";
+import type { Device } from "./device.ts";
 import type { Inbox } from "./inbox.ts";
+import type { Notifications } from "./notifications.ts";
 import type { T3Client } from "./t3.ts";
 import { answerQuestion, readThreadView } from "./threads.ts";
+import { widgetData } from "./widget.ts";
 
 type Middleware = (request: IncomingMessage, response: ServerResponse, next: () => void) => void;
 
@@ -14,6 +18,13 @@ export interface HttpOptions {
   readonly t3: T3Client;
   readonly inbox: Inbox;
   readonly key: string;
+  readonly notifications?: Notifications;
+  readonly notifyUser?: string;
+  readonly traceNative?: boolean;
+  readonly device?: Device;
+  /** Must be restricted to trusted clients by the mutually authenticated proxy. */
+  readonly allowPreview?: boolean;
+  readonly tls?: ServerOptions;
   /** Built glasses app, served when no dev middleware is given. */
   readonly staticDir: string;
 }
@@ -35,7 +46,7 @@ export function createBridgeServer(options: HttpOptions): { server: Server; use:
       if (!response.headersSent) response.writeHead(400);
       response.end();
     });
-  const server = createServer((request, response) => {
+  const listener = (request: IncomingMessage, response: ServerResponse) => {
     // A leading "//" would parse as a host, and some clients send one.
     request.url = (request.url ?? "/").replace(/^\/{2,}/, "/");
     const url = URL.parse(request.url, "http://bridge");
@@ -44,25 +55,63 @@ export function createBridgeServer(options: HttpOptions): { server: Server; use:
       return;
     }
     if (!url.pathname.startsWith("/api/")) {
+      if (options.device) {
+        const preview =
+          /^\/preview\/(?:index\.html|assets\/[A-Za-z0-9_-]+\.(?:js|css)|widget\/(?:manifest|layout)\.json)?$/;
+        if (!options.allowPreview || !preview.test(url.pathname) || !["GET", "HEAD"].includes(request.method ?? "")) {
+          return sendJson(response, 404, { error: "Not found." });
+        }
+        request.url = url.pathname.slice("/preview".length);
+      }
       assets(request, response, () => response.writeHead(404).end());
       return;
     }
-    if (!authorized(request, url, options.key)) {
-      sendJson(response, 401, { error: "Missing or wrong glasses key." });
-      return;
-    }
-    handleApi(options, request, response, url).catch((error: unknown) => {
-      console.error(`${request.method} ${url.pathname} failed:`, error instanceof Error ? error.message : error);
+    handleApi(options, request, response, url).catch(() => {
+      console.error("Bridge request failed.");
       if (!response.headersSent) sendJson(response, 502, { error: "T3 request failed." });
       else response.end();
     });
-  });
+  };
+  const server = options.tls ? createHttpsServer(options.tls, listener) : createServer(listener);
   return { server, use: (middleware) => (assets = middleware) };
 }
 
 async function handleApi(options: HttpOptions, request: IncomingMessage, response: ServerResponse, url: URL) {
   const { inbox, t3 } = options;
-  if (request.method === "GET" && url.pathname === "/api/events") {
+  if (url.pathname === "/api/widget" || url.pathname === "/api/notifications") {
+    if (options.traceNative) {
+      response.on("finish", () => console.log(`Even ${url.pathname} HTTP ${response.statusCode}`));
+    }
+    return handleNative(options, request, response, url);
+  }
+  // The installed WebView has its own origin. Allow explicit bearer requests only,
+  // without cookies or cross-origin access to the QR stream.
+  if (request.method === "OPTIONS" || request.headers.authorization) {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    if (request.method === "OPTIONS") {
+      response.writeHead(204).end();
+      return;
+    }
+  }
+  const bearer = request.headers.authorization?.startsWith("Bearer ")
+    ? request.headers.authorization.slice(7)
+    : undefined;
+  if (options.device && request.method === "POST" && url.pathname === "/api/pair") {
+    const issued = options.device.pair(bearer);
+    return issued ? sendJson(response, 200, issued) : sendJson(response, 401, { error: "Invalid or expired code." });
+  }
+  const authenticated = options.device ? options.device.interactive(bearer) : authorized(request, url, options.key);
+  if (!authenticated || (url.pathname === "/api/pair" && !bearer)) {
+    sendJson(response, 401, { error: "Missing or wrong glasses key." });
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/pair") {
+    sendJson(response, 200, { binding: widgetBinding(options) });
+    return;
+  }
+  if (!options.device && request.method === "GET" && url.pathname === "/api/events") {
     response.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-store",
@@ -84,6 +133,9 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
     return;
   }
   const match = THREAD_ROUTE.exec(url.pathname);
+  if (options.device && match?.[1] && !inbox.entry(match[1])) {
+    return sendJson(response, 404, { error: "Not in the current inbox." });
+  }
   if (match?.[1] && !match[2] && request.method === "GET") {
     sendJson(response, 200, await readThreadView(t3, inbox, match[1]));
     return;
@@ -94,6 +146,10 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
       sendJson(response, 400, { error: "Expected { requestId, answers }." });
       return;
     }
+    if (!inbox.requestIds(match[1]).includes(body.requestId)) {
+      sendJson(response, 409, { error: "No matching pending question." });
+      return;
+    }
     await answerQuestion(t3, inbox, match[1], body.requestId, body.answers as Answers);
     sendJson(response, 200, { ok: true });
     return;
@@ -101,10 +157,73 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
   sendJson(response, 404, { error: "Not found." });
 }
 
+function widgetBinding({ key, t3 }: HttpOptions): string {
+  return createHmac("sha256", key)
+    .update("widget:" + t3.origin)
+    .digest("base64url");
+}
+
+async function handleNative(options: HttpOptions, request: IncomingMessage, response: ServerResponse, url: URL) {
+  if (request.method !== "POST") return sendJson(response, 405, { error: "POST required." });
+  if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    return sendJson(response, 415, { error: "Expected JSON." });
+  }
+  const { inbox, notifications, notifyUser } = options;
+  const recipient = request.headers["x-evenhub-recipient-id"];
+  if (
+    recipient !== undefined &&
+    (typeof recipient !== "string" || !/^[!-~]{1,256}$/.test(recipient) || recipient.includes(","))
+  ) {
+    return sendJson(response, 400, { error: "Invalid recipient." });
+  }
+  const body = await readBody(request);
+  if (url.pathname === "/api/widget") {
+    const scope = options.device?.widget(body?.binding);
+    if (options.device ? !scope : typeof body?.binding !== "string" || !matches(body.binding, widgetBinding(options))) {
+      return sendJson(response, 401, { error: "Pair the widget in plugin settings." });
+    }
+    if (recipient) notifications?.bind(scope ? scope + ":" + recipient : recipient);
+    return sendJson(response, 200, widgetData(inbox));
+  }
+  // The host sends the configured URL verbatim. Private packages use a
+  // notification-only address. Local Serve uses verified proxy identity instead.
+  const scope = options.device?.notifications(url.searchParams.get("channel"));
+  const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "");
+  const trusted = options.device
+    ? !!scope
+    : local && notifyUser && request.headers["tailscale-user-login"] === notifyUser;
+  if (!trusted || !notifications) {
+    return sendJson(response, 403, { error: "Notification access denied." });
+  }
+  const ids = body?.receivedIds;
+  if (
+    !recipient ||
+    !body ||
+    Object.keys(body).length !== 1 ||
+    !Array.isArray(ids) ||
+    ids.length > 64 ||
+    ids.some((id) => typeof id !== "string" || !id.trim() || id.length > 256)
+  ) {
+    return sendJson(response, 400, { error: "Invalid notification request." });
+  }
+  const notification = notifications.poll(
+    scope ? scope + ":" + recipient : recipient,
+    ids,
+    inbox.syncedAt !== null && !inbox.snapshot.error,
+  );
+  if (options.traceNative) console.log(`Even ACKs ${ids.length}, event available ${notification.available}`);
+  return sendJson(response, 200, { notification });
+}
+
 function authorized(request: IncomingMessage, url: URL, key: string): boolean {
   const header = request.headers.authorization;
   // EventSource cannot set headers, so the stream takes the key as a query parameter.
-  const presented = header?.startsWith("Bearer ") ? header.slice(7) : (url.searchParams.get("k") ?? "");
+  const presented =
+    header === undefined ? (url.searchParams.get("k") ?? "") : header.startsWith("Bearer ") ? header.slice(7) : "";
+  return matches(presented, key);
+}
+
+function matches(presented: string, key: string): boolean {
   const left = Buffer.from(presented);
   const right = Buffer.from(key);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -144,7 +263,8 @@ async function serveStatic(root: string, request: IncomingMessage, response: Ser
   }
   response.writeHead(200, {
     "content-type": TYPES[extname(file)] ?? "application/octet-stream",
-    "cache-control": relative === "/index.html" ? "no-cache" : "public, max-age=31536000, immutable",
+    "cache-control": relative.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    "referrer-policy": "no-referrer",
   });
   createReadStream(file).pipe(response);
 }

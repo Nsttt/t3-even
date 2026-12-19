@@ -1,6 +1,6 @@
-import type { Answers, InboxEntry, PendingQuestion, Question, ThreadView } from "../shared/model.ts";
+import type { Answers, PendingQuestion, Question, ThreadView } from "../shared/model.ts";
 import type { Inbox } from "./inbox.ts";
-import type { T3Client } from "./t3.ts";
+import { pendingRequest, type T3Client } from "./t3.ts";
 
 interface TimelineItem {
   readonly type: string;
@@ -9,13 +9,6 @@ interface TimelineItem {
 }
 
 interface ThreadRead {
-  readonly thread: {
-    readonly threadId: string;
-    readonly title: string;
-    readonly status: string;
-    readonly itemCount: number;
-    readonly updatedAt: string;
-  };
   readonly items: ReadonlyArray<TimelineItem>;
 }
 
@@ -49,19 +42,16 @@ export function toQuestion(raw: RawQuestion): Question {
 }
 
 export async function readThreadView(t3: T3Client, inbox: Inbox, threadId: string): Promise<ThreadView> {
-  const listed = inbox.thread(threadId);
-  let itemCount = listed?.itemCount;
-  let read: ThreadRead | undefined;
-  if (itemCount === undefined) {
-    read = await t3.call<ThreadRead>("t3_thread_read", { threadId, limit: 1, maxCharsPerItem: 1, runLimit: 1 });
-    itemCount = read.thread.itemCount;
-  }
+  const target = inbox.target(threadId);
+  const entry = inbox.entry(threadId);
+  if (!entry) throw new Error("Thread unavailable");
+  const itemCount = inbox.thread(threadId)!.itemCount;
   let reply: string | null = null;
   let prompt: string | null = null;
   for (const window of WINDOWS) {
     const afterPosition = Math.max(-1, itemCount - 1 - window);
-    read = await t3.call<ThreadRead>("t3_thread_read", {
-      threadId,
+    const read = await t3.call<ThreadRead>("t3_thread_read", {
+      ...target,
       afterPosition,
       limit: 100,
       maxCharsPerItem: MAX_REPLY_CHARS,
@@ -71,22 +61,14 @@ export async function readThreadView(t3: T3Client, inbox: Inbox, threadId: strin
     prompt = lastText(read.items, "user_message");
     if (reply || afterPosition === -1) break;
   }
-  const entry: InboxEntry = inbox.entry(threadId) ?? {
-    threadId,
-    projectTitle: listed?.projectTitle ?? "",
-    title: read?.thread.title ?? "Thread",
-    status: read?.thread.status ?? "idle",
-    attention: "done",
-    updatedAt: read?.thread.updatedAt ?? new Date().toISOString(),
-  };
   return { entry, prompt, reply, question: await readQuestion(t3, inbox, threadId) };
 }
 
 async function readQuestion(t3: T3Client, inbox: Inbox, threadId: string): Promise<PendingQuestion | null> {
   const [requestId] = inbox.requestIds(threadId);
   if (!requestId) return null;
-  const pending = await t3.call<{ requestId: string; questions: RawQuestion[] }>("t3_pending_request_read", {
-    threadId,
+  const pending = await pendingRequest<{ requestId: string; questions: RawQuestion[] }>(t3, "read", {
+    ...inbox.target(threadId),
     requestId,
   });
   return { requestId: pending.requestId, questions: pending.questions.map(toQuestion) };
@@ -99,6 +81,6 @@ export async function answerQuestion(
   requestId: string,
   answers: Answers,
 ): Promise<void> {
-  await t3.call("t3_pending_request_respond", { threadId, requestId, answers });
+  await pendingRequest(t3, "respond", { ...inbox.target(threadId), requestId, answers });
   void inbox.poll();
 }

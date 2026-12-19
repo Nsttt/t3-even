@@ -1,0 +1,113 @@
+{
+  "card": {
+    "containerTotalNum": 6,
+    "textObject": [
+      {
+        "containerID": 1,
+        "containerName": "sync",
+        "xPosition": 16,
+        "yPosition": 12,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 2,
+        "containerName": "questions",
+        "xPosition": 16,
+        "yPosition": 62,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 3,
+        "containerName": "approvals",
+        "xPosition": 16,
+        "yPosition": 98,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 4,
+        "containerName": "failed",
+        "xPosition": 16,
+        "yPosition": 134,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 5,
+        "containerName": "running",
+        "xPosition": 16,
+        "yPosition": 196,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 6,
+        "containerName": "done",
+        "xPosition": 16,
+        "yPosition": 232,
+        "width": 320,
+        "height": 32,
+        "content": ""
+      }
+    ],
+    "imageObject": []
+  },
+  "expanded": {
+    "containerTotalNum": 5,
+    "textObject": [
+      {
+        "containerID": 1,
+        "containerName": "sync",
+        "xPosition": 16,
+        "yPosition": 12,
+        "width": 544,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 2,
+        "containerName": "first",
+        "xPosition": 16,
+        "yPosition": 66,
+        "width": 544,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 3,
+        "containerName": "second",
+        "xPosition": 16,
+        "yPosition": 119,
+        "width": 544,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 4,
+        "containerName": "third",
+        "xPosition": 16,
+        "yPosition": 172,
+        "width": 544,
+        "height": 32,
+        "content": ""
+      },
+      {
+        "containerID": 5,
+        "containerName": "fourth",
+        "xPosition": 16,
+        "yPosition": 225,
+        "width": 544,
+        "height": 32,
+        "content": ""
+      }
+    ],
+    "imageObject": []
+  }
+}

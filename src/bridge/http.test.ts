@@ -36,6 +36,7 @@ function fakeT3() {
     t3_pending_request_respond: () => ({}),
   };
   const client = {
+    features: async () => ({ links: false, allProjects: false, pendingRequest: false }),
     call: async (name: string, args: Record<string, unknown> = {}) => {
       calls.push({ name, args });
       return replies[name]!(args);
@@ -101,6 +102,17 @@ describe("bridge HTTP API", () => {
       requestId: "r1",
       answers: { q: "A" },
     });
+  });
+
+  it("only forwards answers for a listed pending question on that thread", async () => {
+    await using bridge = await start();
+    const response = await fetch(`${bridge.base}/api/threads/ask/answer`, {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "tool-approval", answers: { q: "yes" } }),
+    });
+    expect(response.status).toBe(409);
+    expect(bridge.calls.some((call) => call.name === "t3_pending_request_respond")).toBe(false);
   });
 
   it("survives odd request paths instead of crashing", async () => {
