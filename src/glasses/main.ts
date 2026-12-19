@@ -13,7 +13,11 @@ import {
 } from "@evenrealities/even_hub_sdk";
 import type { Answers, InboxSnapshot, ThreadView } from "../shared/model.ts";
 import { navigate, type Effect, type Input } from "./navigation.ts";
+import { dashboardUrl, pair, pairingCode, savedPairing } from "./pairing.ts";
 import { buildPage, diffPage, type AppState, type Page } from "./screens.ts";
+
+declare const __BRIDGE_ORIGIN__: string;
+declare const __BINDING_KEY__: string;
 
 const KEY_STORAGE = "t3even.key";
 const SCROLL_COOLDOWN_MS = 300;
@@ -33,6 +37,10 @@ let renderAgain = false;
 let lastScroll = 0;
 let lastSys = { type: -1, at: 0 };
 let key = "";
+let apiOrigin = "";
+let stream: EventSource | undefined;
+let refreshTimer: number | undefined;
+let refreshing = false;
 
 const statusEl = document.querySelector<HTMLElement>("#status")!;
 const previewEl = document.querySelector<HTMLElement>("#preview")!;
@@ -53,6 +61,7 @@ async function render(): Promise<void> {
     do {
       renderAgain = false;
       const page = buildPage(state);
+      previewEl.hidden = false;
       previewEl.textContent = previewText(page);
       if (glasses) await draw(glasses, page);
     } while (renderAgain);
@@ -155,6 +164,7 @@ function toInput(event: EvenHubEvent): Input | null {
     case OsEventTypeList.FOREGROUND_ENTER_EVENT:
       // Also fires when the host's exit dialogue clears the page, so always redraw.
       shown = null;
+      reconnect();
       void render();
       return null;
     default:
@@ -190,7 +200,10 @@ async function run(effect: Effect): Promise<void> {
 }
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(apiOrigin + path, {
+    redirect: "error",
+    credentials: "omit",
+    signal: AbortSignal.timeout(15_000),
     ...init,
     headers: { ...init.headers, authorization: `Bearer ${key}`, "content-type": "application/json" },
   });
@@ -228,7 +241,8 @@ function onSnapshot(snapshot: InboxSnapshot): void {
 }
 
 function connectStream(): void {
-  const stream = new EventSource(`/api/events?k=${encodeURIComponent(key)}`);
+  stream?.close();
+  stream = new EventSource(`/api/events?k=${encodeURIComponent(key)}`);
   stream.addEventListener("inbox", (message) => {
     statusEl.textContent = "Connected to t3-even.";
     onSnapshot(JSON.parse((message as MessageEvent<string>).data) as InboxSnapshot);
@@ -239,14 +253,106 @@ function connectStream(): void {
   });
 }
 
+// EventSource cannot send an Authorization header. Keep the existing same-origin
+// QR stream, but never put the paired key in a proxy URL.
+async function refresh(): Promise<void> {
+  if (refreshing) return;
+  refreshing = true;
+  const activeKey = key;
+  window.clearTimeout(refreshTimer);
+  try {
+    const snapshot = await api<InboxSnapshot>("/api/inbox");
+    if (activeKey !== key) return;
+    onSnapshot(snapshot);
+    statusEl.textContent = "Connected to t3-even.";
+  } catch {
+    if (activeKey !== key) return;
+    statusEl.textContent = "Check your Mac connection and pairing. Retrying...";
+    setState({ ...state, snapshot: { ...state.snapshot, error: "offline" } });
+  } finally {
+    refreshing = false;
+    refreshTimer = window.setTimeout(refresh, activeKey === key ? 5000 : 0);
+  }
+}
+
+function reconnect(): void {
+  if (!key) return;
+  if (apiOrigin) void refresh();
+  else connectStream();
+}
+
+function settings(bridge: EvenAppBridge): void {
+  const form = document.querySelector<HTMLFormElement>("#pairing")!;
+  const input = document.querySelector<HTMLInputElement>("#key")!;
+  const endpoint = document.querySelector<HTMLInputElement>("#endpoint")!;
+  const note = document.querySelector<HTMLElement>("#endpoint-note")!;
+  const button = form.querySelector("button")!;
+  const result = document.querySelector<HTMLElement>("#result")!;
+  endpoint.value = apiOrigin;
+  const explainUrl = () => {
+    try {
+      note.textContent =
+        dashboardUrl(endpoint.value) === __BRIDGE_ORIGIN__
+          ? "Use the HTTPS address of your Mac bridge."
+          : `This changes the interactive inbox only. The widget and alerts use ${__BRIDGE_ORIGIN__}.`;
+    } catch {
+      note.textContent = "Enter an HTTPS URL without credentials, a query or a fragment.";
+    }
+  };
+  explainUrl();
+  endpoint.oninput = explainUrl;
+  input.oninput = () => {
+    const cursor = input.selectionStart ?? input.value.length;
+    const position = pairingCode(input.value.slice(0, cursor)).length;
+    input.value = pairingCode(input.value);
+    input.setSelectionRange(position, position);
+  };
+  form.hidden = false;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      endpoint.value = dashboardUrl(endpoint.value);
+    } catch {
+      explainUrl();
+      endpoint.focus();
+      return;
+    }
+    input.disabled = endpoint.disabled = true;
+    button.disabled = true;
+    result.textContent = "Connecting...";
+    try {
+      const session = await pair(bridge, endpoint.value, __BINDING_KEY__, input.value, __BRIDGE_ORIGIN__);
+      apiOrigin = session.endpoint;
+      key = session.key;
+      input.value = "";
+      setState({ snapshot: { entries: [], error: "connecting" }, screen: { kind: "inbox" }, view: null, notice: null });
+      result.textContent =
+        apiOrigin === __BRIDGE_ORIGIN__
+          ? "Saved. Close settings to refresh the Dashboard. Exit the plugin for alerts."
+          : "Inbox paired. Widget and notification settings are unchanged.";
+      reconnect();
+    } catch {
+      result.textContent = "Could not pair. Check the URL, pairing code and network permission in Even Hub.";
+    } finally {
+      button.disabled = false;
+      input.disabled = endpoint.disabled = false;
+    }
+  };
+}
+
 async function resolveKey(bridge: EvenAppBridge | null): Promise<string> {
   const fromUrl = new URLSearchParams(location.search).get("k");
-  // Browser localStorage does not survive restarts inside the Even app; bridge storage does.
   if (fromUrl) {
-    await bridge?.setLocalStorage(KEY_STORAGE, fromUrl);
+    await bridge?.setLocalStorage(KEY_STORAGE, fromUrl).catch(() => false);
     return fromUrl;
   }
-  return (await bridge?.getLocalStorage(KEY_STORAGE)) ?? "";
+  if (bridge && __BRIDGE_ORIGIN__) {
+    const session = await savedPairing(bridge, __BINDING_KEY__, __BRIDGE_ORIGIN__).catch(() => null);
+    apiOrigin = session?.endpoint ?? __BRIDGE_ORIGIN__;
+    settings(bridge);
+    return session?.key ?? "";
+  }
+  return (await bridge?.getLocalStorage(KEY_STORAGE).catch(() => "")) ?? "";
 }
 
 async function main(): Promise<void> {
@@ -254,21 +360,23 @@ async function main(): Promise<void> {
     waitForEvenAppBridge(),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
   ]);
-  key = await resolveKey(bridge);
-  if (!key) {
-    statusEl.textContent = "No glasses key. Scan the QR code that t3-even printed.";
-    return;
-  }
   if (bridge) {
     glasses = bridge;
     bridge.onEvenHubEvent((event) => {
       const input = toInput(event);
       if (input) onInput(input);
     });
-  } else {
-    statusEl.textContent = "Not inside the Even app; showing a preview only.";
   }
-  connectStream();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) reconnect();
+  });
+  window.addEventListener("online", reconnect);
+  key = await resolveKey(bridge);
+  if (!key) {
+    statusEl.textContent = apiOrigin ? "Pair your Mac to start." : "Scan the QR code that t3-even printed.";
+    return;
+  }
+  reconnect();
   await render();
 }
 

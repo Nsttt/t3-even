@@ -4,9 +4,11 @@ import { homedir, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import qrcode from "qrcode-terminal";
+import { Device } from "./device.ts";
 import { createBridgeServer } from "./http.ts";
 import { Inbox } from "./inbox.ts";
-import { glassesKey, stateDir } from "./store.ts";
+import { digest, Notifications, type NotificationState } from "./notifications.ts";
+import { glassesKey, readJson, stateDir, writeJson } from "./store.ts";
 import { T3Client } from "./t3.ts";
 
 const { values } = parseArgs({
@@ -17,6 +19,9 @@ const { values } = parseArgs({
     "public-host": { type: "string" },
     interval: { type: "string", default: "5" },
     dev: { type: "boolean", default: false },
+    gateway: { type: "string" },
+    "allow-preview": { type: "boolean" },
+    "sign-in": { type: "boolean" },
     "no-browser": { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -32,6 +37,9 @@ Options:
   --public-host <addr>  Address the phone uses, for the QR code (default: tailnet, then LAN)
   --interval <s>        Seconds between T3 polls (default: 5)
   --dev                 Serve the glasses app from Vite with hot reload
+  --gateway <dir>       API only, with mutual TLS and device enrollment
+  --allow-preview       Serve preview files behind a LAN-restricted gateway route
+  --sign-in             Sign into T3 locally and exit without serving the inbox
   --no-browser          Print the T3 sign-in link instead of opening it`);
   process.exit(0);
 }
@@ -80,11 +88,48 @@ function defaultRouteAddress(): Promise<string | undefined> {
 
 const origin = new URL(values.t3 ?? process.env.T3_URL ?? localT3Origin()).origin;
 const port = Number(values.port);
-const t3 = new T3Client(origin, { openBrowser: !values["no-browser"] });
-const inbox = new Inbox(t3, Math.max(2, Number(values.interval)) * 1000);
+const gateway = values.gateway;
+if (gateway && values.dev) throw new Error("The gateway cannot run Vite.");
+const t3 = new T3Client(origin, { openBrowser: !values["no-browser"], unattended: !!gateway });
+if (values["sign-in"]) {
+  await t3.call("t3_project_list", { limit: 1 });
+  await t3.close();
+  console.log("T3 sign-in verified.");
+  process.exit(0);
+}
 const key = glassesKey();
+const notifyUser = gateway ? undefined : process.env.T3_EVEN_NOTIFY_USER;
+const queueFile = `notifications-${digest(JSON.stringify([origin, key, gateway ? "gateway" : notifyUser]))}.json`;
+const notifications = new Notifications(readJson<NotificationState>(queueFile), (state) => writeJson(queueFile, state));
+let lastCoverage = "";
+const inbox = new Inbox(t3, Math.max(2, Number(values.interval)) * 1000, (source) => {
+  const coverage = `T3 environments synced: ${source.online.size}, unavailable: ${source.offline.size}`;
+  if (coverage !== lastCoverage) console.log(coverage);
+  lastCoverage = coverage;
+  notifications.sync(source);
+});
 const root = resolve(import.meta.dirname, "../..");
-const { server, use } = createBridgeServer({ t3, inbox, key, staticDir: join(root, "dist") });
+const { server, use } = createBridgeServer({
+  t3,
+  inbox,
+  key,
+  notifications,
+  device: gateway ? new Device() : undefined,
+  allowPreview: values["allow-preview"],
+  tls: gateway
+    ? {
+        cert: readFileSync(join(gateway, "bridge.crt")),
+        key: readFileSync(join(gateway, "bridge.key")),
+        ca: readFileSync(join(gateway, "proxy.crt")),
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.2",
+      }
+    : undefined,
+  notifyUser,
+  traceNative: process.env.T3_EVEN_TRACE === "1",
+  staticDir: join(root, "dist"),
+});
 
 if (values.dev) {
   const { createServer } = await import("vite");
@@ -93,11 +138,12 @@ if (values.dev) {
 }
 
 console.log(`Connecting to T3 at ${origin} (state in ${stateDir})`);
-await t3.call("t3_project_list", { limit: 1 });
+if (!gateway) await t3.call("t3_project_list", { limit: 1 });
 inbox.start();
 
-const publicHost = values["public-host"] ?? (await phoneReachableHost());
+const publicHost = gateway ? null : (values["public-host"] ?? (await phoneReachableHost()));
 server.listen(port, values.host, () => {
+  if (gateway) return console.log("Even API gateway listening with mutual TLS.");
   const url = `http://${publicHost}:${port}/?k=${key}`;
   console.log(`\nt3-even is serving the glasses app. Scan with the Even app (Even Hub → developer QR):\n  ${url}\n`);
   qrcode.generate(url, { small: true });

@@ -42,6 +42,7 @@ const transcripts: Record<string, { prompt: string; reply: string }> = {
 };
 
 const t3 = {
+  features: async () => ({ links: false, allProjects: false, pendingRequest: false }),
   call: async (name: string, args: Record<string, unknown> = {}) => {
     const threadId = args.threadId as string;
     switch (name) {

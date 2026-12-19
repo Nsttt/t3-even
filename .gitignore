@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.ehpk
 .DS_Store
+app.generated.json
+/icon.png

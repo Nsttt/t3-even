@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +20,9 @@ export function readJson<T>(name: string): T | undefined {
 // Holds the T3 credential and the glasses key, so only this user may read it.
 export function writeJson(name: string, value: unknown): void {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  writeFileSync(path(name), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  const tmp = path(`${name}.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, path(name));
 }
 
 /** The secret the glasses send with every API call; generated once and reused. */

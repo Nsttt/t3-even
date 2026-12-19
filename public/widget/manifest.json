@@ -1,0 +1,63 @@
+{
+  "layout": "layout.json",
+  "config": {
+    "binding": {
+      "type": "string",
+      "source": { "localStorage": "t3even.binding" },
+      "required": true
+    }
+  },
+  "interval": { "seconds": 60 },
+  "data": {
+    "interval": 60,
+    "endpoint": "https://bridge.invalid/api/widget",
+    "request": {
+      "method": "POST",
+      "url": "https://bridge.invalid/api/widget",
+      "body": { "binding": { "from": "config.binding" } }
+    },
+    "responseMap": {
+      "sync": "$.sync",
+      "questions": "$.questions",
+      "approvals": "$.approvals",
+      "failed": "$.failed",
+      "running": "$.running",
+      "done": "$.done",
+      "first": "$.first",
+      "second": "$.second",
+      "third": "$.third",
+      "fourth": "$.fourth"
+    }
+  },
+  "notify": {
+    "interval": 60,
+    "endpoint": "https://bridge.invalid/api/notifications"
+  },
+  "defaultData": {
+    "config": { "binding": "sample" },
+    "response": {
+      "sync": "T3 Code   /   Sample",
+      "questions": "1 question",
+      "approvals": "1 approval",
+      "failed": "1 failed",
+      "running": "2 running",
+      "done": "4 completed",
+      "first": "Ask  Mac / Web / Cache images",
+      "second": "Review  PC / API / Migration",
+      "third": "Failed  Mac / Web / Checkout",
+      "fourth": "Running  PC / Docs / Guide"
+    }
+  },
+  "bindings": {
+    "sync": { "from": "data.sync" },
+    "questions": { "from": "data.questions" },
+    "approvals": { "from": "data.approvals" },
+    "failed": { "from": "data.failed" },
+    "running": { "from": "data.running" },
+    "done": { "from": "data.done" },
+    "first": { "from": "data.first" },
+    "second": { "from": "data.second" },
+    "third": { "from": "data.third" },
+    "fourth": { "from": "data.fourth" }
+  }
+}

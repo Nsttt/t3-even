@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -21,6 +22,24 @@ interface SavedAuth {
 
 export class ToolError extends Error {}
 
+export interface T3Features {
+  links: boolean;
+  allProjects: boolean;
+  pendingRequest: boolean;
+}
+
+export async function pendingRequest<T>(
+  t3: T3Client,
+  action: "list" | "read" | "respond",
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
+  // Select the advertised API before calling. A response must never be attempted twice.
+  return (await t3.features()).pendingRequest
+    ? t3.call<T>("t3_pending_request", { action, ...args }, signal)
+    : t3.call<T>(`t3_pending_request_${action}`, args, signal);
+}
+
 /**
  * MCP client for one T3 environment. T3 only signs outside clients in over HTTPS or a
  * loopback redirect, so the bridge keeps a 127.0.0.1 callback listener and opens the
@@ -32,24 +51,57 @@ export class T3Client {
   #pending: PendingSignIn | undefined;
   #client: Client | undefined;
   #connecting: Promise<Client> | undefined;
+  #features = new WeakMap<Client, T3Features>();
 
   readonly #openBrowser: boolean;
+  readonly #unattended: boolean;
 
-  constructor(origin: string, options: { openBrowser: boolean }) {
+  constructor(origin: string, options: { openBrowser: boolean; unattended?: boolean }) {
     this.origin = origin;
     this.#openBrowser = options.openBrowser;
+    this.#unattended = options.unattended ?? false;
   }
 
-  async call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  async features(): Promise<T3Features> {
+    const client = await this.#connected();
+    const cached = this.#features.get(client);
+    if (cached) return cached;
+    const tools = new Map<string, Record<string, unknown>>();
+    let cursor: string | undefined;
+    do {
+      const page = await client.listTools({ cursor });
+      for (const tool of page.tools) tools.set(tool.name, tool.inputSchema.properties ?? {});
+      cursor = page.nextCursor;
+    } while (cursor);
+    const features = {
+      links: tools.has("t3_environment_links"),
+      allProjects: !!tools.get("t3_thread_list")?.allProjects,
+      pendingRequest: tools.has("t3_pending_request"),
+    };
+    this.#features.set(client, features);
+    return features;
+  }
+
+  async call<T>(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
     const client = await this.#connected();
     try {
-      return parseResult<T>(name, await client.callTool({ name, arguments: args }));
+      return parseResult<T>(name, await client.callTool({ name, arguments: args }, undefined, { signal }));
     } catch (error) {
+      if (signal?.aborted || error instanceof McpError) throw error;
+      if (this.#unattended && !(error instanceof ToolError)) {
+        // Re-read the local session on the next poll. Never replay a phone write.
+        if (this.#client === client) this.#client = undefined;
+        await client.close().catch(() => {});
+        throw error;
+      }
       if (!(error instanceof UnauthorizedError)) throw error;
       // The 30-day sign-in expired or was revoked in Settings → Connections.
       this.#client = undefined;
       await client.close().catch(() => {});
-      return parseResult<T>(name, await (await this.#connected()).callTool({ name, arguments: args }));
+      return parseResult<T>(
+        name,
+        await (await this.#connected()).callTool({ name, arguments: args }, undefined, { signal }),
+      );
     }
   }
 
@@ -67,9 +119,23 @@ export class T3Client {
   }
 
   async #connect(): Promise<Client> {
+    const url = new URL("/mcp", this.origin);
+    if (this.#unattended) {
+      // Only a local interactive sign-in may register a client or change the session.
+      const saved = readJson<SavedAuth>("auth.json");
+      const access = saved?.origin === this.origin && saved.tokens?.access_token;
+      if (!access) throw new Error("Sign in to T3 locally.");
+      const client = new Client({ name: "t3-even", version: "0.1.0" });
+      await client.connect(
+        new StreamableHTTPClientTransport(url, {
+          requestInit: { headers: { authorization: `Bearer ${access}` }, redirect: "error" },
+        }),
+      );
+      this.#client = client;
+      return client;
+    }
     const redirectUrl = await this.#listenForCallback();
     const provider = this.#provider(redirectUrl);
-    const url = new URL("/mcp", this.origin);
     const attempt = async () => {
       const client = new Client({ name: "t3-even", version: "0.1.0" });
       await client.connect(new StreamableHTTPClientTransport(url, { authProvider: provider }));
