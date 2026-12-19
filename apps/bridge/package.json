@@ -1,0 +1,34 @@
+{
+  "name": "@t3-even/bridge",
+  "private": true,
+  "type": "module",
+  "version": "0.1.2",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "build": "node scripts/build.ts",
+    "start": "node src/main.ts",
+    "dev": "node src/main.ts --dev",
+    "pair": "node scripts/device.ts pair",
+    "revoke": "node scripts/device.ts revoke"
+  },
+  "exports": {
+    "./device": "./src/device.ts",
+    "./store": "./src/store.ts",
+    "./http": "./src/http.ts",
+    "./inbox": "./src/inbox.ts",
+    "./t3": "./src/t3.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@t3-even/shared": "workspace:*",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/qrcode-terminal": "^0.12.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
+  }
+}

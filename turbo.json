@@ -1,0 +1,33 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "globalDependencies": ["package.json", "tsconfig.base.json", ".release-please-manifest.json"],
+  "tasks": {
+    "@t3-even/bridge#build": {
+      "dependsOn": ["@t3-even/shared#typecheck"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/LICENSE"
+      ],
+      "outputs": ["dist/**"]
+    },
+    "@t3-even/even#build": {
+      "dependsOn": ["@t3-even/shared#typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "env": ["T3_EVEN_ORIGIN", "T3_EVEN_PATH", "T3_EVEN_PACKAGE_ID"],
+      "outputs": ["dist/**", "app.generated.json"]
+    },
+    "test": {
+      "dependsOn": ["^test"]
+    },
+    "@t3-even/bridge#test": {
+      "dependsOn": ["^test"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/even/public/widget/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["^typecheck"]
+    }
+  }
+}
