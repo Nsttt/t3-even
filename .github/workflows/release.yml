@@ -24,6 +24,14 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Smoke test the standalone bridge
+        run: |
+          cp -R apps/bridge/dist "$RUNNER_TEMP/bridge"
+          cd "$RUNNER_TEMP/bridge"
+          pnpm install --prod --frozen-lockfile
+          pnpm bridge --help
+          test ! -d apps/even
+          test ! -d apps/bridge/node_modules/vite
 
   release:
     if: github.event_name == 'push'
@@ -68,8 +76,9 @@ jobs:
           gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
           file="t3-even-bridge-$TAG.tar.gz"
           if grep -Fxq "$file" "$RUNNER_TEMP/assets"; then exit 0; fi
-          git archive --prefix="t3-even-$TAG/" -o "$file" HEAD \
-            LICENSE README.md package.json pnpm-lock.yaml src/bridge src/shared scripts/device.ts ':!*.test.ts'
+          node apps/bridge/scripts/build.ts
+          mv apps/bridge/dist "$RUNNER_TEMP/t3-even-$TAG"
+          tar -czf "$file" -C "$RUNNER_TEMP" "t3-even-$TAG"
           gh release upload "$TAG" "$file"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: vars.EVEN_STORE_ORIGIN || vars.EVEN_STORE_PACKAGE_ID
@@ -89,4 +98,4 @@ jobs:
         run: |
           file="t3-even-${TAG#v}.ehpk"
           if grep -Fxq "$file" "$RUNNER_TEMP/assets"; then exit 0; fi
-          gh release upload "$TAG" "$file"
+          gh release upload "$TAG" "apps/even/$file"

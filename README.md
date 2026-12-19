@@ -57,8 +57,8 @@ Use Node 24 or newer and pnpm 12. Extract the bridge archive from a GitHub Relea
 ```sh
 pnpm install --prod --frozen-lockfile
 # Set T3_URL to your T3 server origin if it runs elsewhere.
-node src/bridge/main.ts --sign-in
-node src/bridge/main.ts --behind-proxy --port 7374
+pnpm bridge --sign-in
+pnpm bridge --behind-proxy --port 7374
 ```
 
 Sign in on the bridge host. On a headless server use `--sign-in --no-browser` and forward the loopback port from the sign-in link's `redirect_uri` over SSH, using the same port on both ends. The bridge reads the saved session and retries after a disconnect. Repeat sign-in when the session expires. Run the server and `pnpm pair` as the same user with the same `T3_EVEN_HOME`. Keep that directory private and persistent across upgrades.
@@ -93,7 +93,7 @@ To preview, add `--allow-preview` to the server command and forward `/preview/*`
 1. On home Wi-Fi, generate a QR from the same HTTPS origin and prefix used above.
 
    ```sh
-   pnpm exec evenhub qr --url "${T3_EVEN_ORIGIN}${T3_EVEN_PATH:-}/preview/"
+   pnpm evenhub qr --url "${T3_EVEN_ORIGIN}${T3_EVEN_PATH:-}/preview/"
    ```
 
 2. In Even Hub → profile → Developer hub → **Widget preview**, scan the QR. Keep the entire URL including the trailing slash stable. Missing settings can show **needs setup**. The initial card is labeled **Sample**.
@@ -117,7 +117,7 @@ magick -size 12x12 xc:none -fill '#F4F4F4' \
   -sample 200% PNG32:icon.png
 ```
 
-The widget uses a mapped POST body to keep the binding out of URLs. CLI acceptance does not establish Portal acceptance. Check the package ID in `app.generated.json` against your developer account before any authorized upload.
+The widget uses a mapped POST body to keep the binding out of URLs. CLI acceptance does not establish Portal acceptance. Check the package ID in `apps/even/app.generated.json` against your developer account before any authorized upload.
 
 The following checks require a separately authorized Private upload and physical devices. Keep the bridge and HTTPS proxy running.
 
@@ -144,7 +144,7 @@ See Even's [Widgets](https://hub.evenrealities.com/docs/build/widgets), [Notific
 
 ## Releases and Even Hub
 
-Use Conventional Commits on `main`. Release Please opens or updates a release PR after verification. A `feat:` changes the minor version and a `fix:` changes the patch version. Merging the release PR updates `package.json`, `app.json`, the release manifest and changelog, then creates a `vX.Y.Z` tag and GitHub Release. The workflow uses the built-in token. Forks must allow Actions to create pull requests.
+Use Conventional Commits on `main`. Release Please opens or updates a release PR after verification. A `feat:` changes the minor version and a `fix:` changes the patch version. Merging the release PR updates the root and both app versions, `apps/even/app.json`, the release manifest and changelog, then creates a `vX.Y.Z` tag and GitHub Release. The workflow uses the built-in token. Forks must allow Actions to create pull requests.
 
 Every release includes `t3-even-bridge-vX.Y.Z.tar.gz` for self-hosting. To also attach a store package, set **public** GitHub Actions repository variables `EVEN_STORE_PACKAGE_ID` and `EVEN_STORE_ORIGIN`, plus `EVEN_STORE_PATH` if needed. Leave them unset for bridge-only releases. To add missing assets later, run **Verify and release** against the release tag. The workflow never signs into Even Hub.
 
@@ -154,12 +154,12 @@ To package locally, use the full tagged source with your own origin and package 
 pnpm pack:store
 ```
 
-This produces `t3-even-X.Y.Z.ehpk` with the interactive inbox and widget. It omits the private notification channel. The origin and package ID are visible to anyone with the file. A store package targets one configured deployment. Do not direct the general public to a single user's bridge.
+This produces `apps/even/t3-even-X.Y.Z.ehpk` with the interactive inbox and widget. It omits the private notification channel. The origin and package ID are visible to anyone with the file. A store package targets one configured deployment. Do not direct the general public to a single user's bridge.
 
-Test pairing, the widget and the inbox on the target deployment before submission. In the [Even Hub portal](https://hub.evenrealities.com/) create the listing or select the existing app, upload the matching package with a new version, and request review. For an existing app you can also upload a build from a trusted terminal after `pnpm exec evenhub login`.
+Test pairing, the widget and the inbox on the target deployment before submission. In the [Even Hub portal](https://hub.evenrealities.com/) create the listing or select the existing app, upload the matching package with a new version, and request review. For an existing app you can also upload a build from a trusted terminal after `pnpm evenhub login`.
 
 ```sh
-pnpm exec evenhub upload "t3-even-$(node -p 'require("./app.json").version').ehpk" \
+pnpm evenhub upload "t3-even-$(node -p 'require("./apps/even/app.json").version').ehpk" \
   --package-id "$T3_EVEN_PACKAGE_ID" -m "Describe the user-visible changes here"
 ```
 
@@ -203,11 +203,18 @@ Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed o
 
 ## Development
 
+The pnpm workspace has two apps. `apps/bridge` runs the Node server, manages pairing and talks to T3. `apps/even` owns the glasses interface, widget files, Even SDK and package commands. Both use `packages/shared` for the inbox types and display text helpers.
+
+Run commands from the repository root. `pnpm build` uses Turborepo to build both apps. `pnpm build:bridge` stages the API-only distribution in `apps/bridge/dist`. Copy it outside the checkout before installing production dependencies. `pnpm build:even` builds the WebView and widget in `apps/even/dist`. The bridge serves those files for the QR demo and preview.
+
+Turbo tracks the HTTPS origin, path and package ID for the Even build. Commands that handle sign-in, pairing codes, QR keys or private packages run directly so Turbo never caches their output.
+
 ```sh
 pnpm dev                                   # bridge + Vite hot reload
+pnpm bridge --help                         # server options
 pnpm simulator "http://127.0.0.1:7373/?k=<key>"   # Even Hub simulator
 pnpm test && pnpm typecheck
 pnpm screenshots                           # regenerate docs/*.png from made-up threads (needs ImageMagick)
 ```
 
-Opened in a normal browser with the QR link, the page shows a text preview of what the glasses display. `src/glasses/screens.ts` and `src/glasses/navigation.ts` hold the display and input logic. The SDK integration lives in `src/glasses/main.ts` and `src/glasses/pairing.ts`.
+Opened in a normal browser with the QR link, the page shows a text preview of what the glasses display. `apps/even/src/screens.ts` and `apps/even/src/navigation.ts` hold the display and input logic. The SDK integration lives in `apps/even/src/main.ts` and `apps/even/src/pairing.ts`.

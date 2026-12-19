@@ -13,37 +13,30 @@
   "engines": {
     "node": ">=24"
   },
-  "scripts": {
-    "start": "vite build && node src/bridge/main.ts",
-    "dev": "node src/bridge/main.ts --dev",
-    "build": "vite build",
-    "pair": "node scripts/device.ts pair",
-    "revoke": "node scripts/device.ts revoke",
-    "pack:private": "node scripts/pack.ts private",
-    "pack:store": "node scripts/pack.ts store",
-    "test": "vitest run",
-    "typecheck": "tsc",
-    "simulator": "evenhub-simulator",
-    "screenshots": "vite build && node scripts/screenshots.ts"
-  },
-  "dependencies": {
-    "@evenrealities/even_hub_sdk": "0.0.16",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "qrcode-terminal": "^0.12.0"
-  },
-  "devDependencies": {
-    "@evenrealities/evenhub-cli": "0.3.1",
-    "@evenrealities/evenhub-simulator": "^0.9.5",
-    "@types/node": "^26.6.5",
-    "@types/qrcode-terminal": "^0.12.2",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5"
-  },
   "bin": {
-    "t3-even": "./src/bridge/main.ts"
+    "t3-even": "./apps/bridge/src/main.ts"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "build:bridge": "turbo run build --filter=@t3-even/bridge",
+    "build:even": "turbo run build --filter=@t3-even/even",
+    "start": "pnpm build:even && node apps/bridge/src/main.ts",
+    "dev": "node apps/bridge/src/main.ts --dev",
+    "bridge": "node apps/bridge/src/main.ts",
+    "pair": "node apps/bridge/scripts/device.ts pair",
+    "revoke": "node apps/bridge/scripts/device.ts revoke",
+    "pack:private": "pnpm --filter @t3-even/even run pack:private",
+    "pack:store": "pnpm --filter @t3-even/even run pack:store",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "evenhub": "pnpm --filter @t3-even/even exec evenhub",
+    "simulator": "pnpm --filter @t3-even/even run simulator",
+    "screenshots": "pnpm build:even && pnpm --filter @t3-even/even run screenshots"
   },
   "prettier": {
     "printWidth": 120
+  },
+  "devDependencies": {
+    "turbo": "2.11.17"
   }
 }

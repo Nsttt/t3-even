@@ -7,3 +7,4 @@ app.generated.json
 .pack-test-*/
 .env
 .env.*
+.turbo/

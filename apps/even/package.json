@@ -1,0 +1,28 @@
+{
+  "name": "@t3-even/even",
+  "private": true,
+  "type": "module",
+  "version": "0.1.2",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "build": "vite build",
+    "pack:private": "node scripts/pack.ts private",
+    "pack:store": "node scripts/pack.ts store",
+    "simulator": "evenhub-simulator",
+    "screenshots": "node scripts/screenshots.ts"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "@t3-even/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "0.3.1",
+    "@evenrealities/evenhub-simulator": "^0.9.5",
+    "@t3-even/bridge": "workspace:*",
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
+  }
+}

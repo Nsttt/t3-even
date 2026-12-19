@@ -1,0 +1,18 @@
+{
+  "name": "@t3-even/shared",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc"
+  },
+  "exports": {
+    "./model": "./src/model.ts",
+    "./text": "./src/text.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}

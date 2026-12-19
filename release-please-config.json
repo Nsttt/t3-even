@@ -7,7 +7,9 @@
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
       "extra-files": [
-        { "type": "json", "path": "app.json", "jsonpath": "$.version" }
+        { "type": "json", "path": "apps/bridge/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "apps/even/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "apps/even/app.json", "jsonpath": "$.version" }
       ]
     }
   }
