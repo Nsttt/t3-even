@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/Nsttt/t3-even/compare/v0.1.2...v0.2.0) (2026-12-19)
+
+
+### Features
+
+* publish multi-platform bridge images to GHCR ([#4](https://github.com/Nsttt/t3-even/issues/4)) ([531714c](https://github.com/Nsttt/t3-even/commit/531714c176d6e83c113e20e5a507672d0e88943e))
+* release the self-hosted bridge and package Even Hub builds ([#2](https://github.com/Nsttt/t3-even/issues/2)) ([9f74a57](https://github.com/Nsttt/t3-even/commit/9f74a5779ed0c2cef8683747936cbe521c135b7b))
+
 ## 0.1.2
 
 Thanks to @Nsttt for the Even G2 Dashboard widget, native alerts and linked-machine inbox.
