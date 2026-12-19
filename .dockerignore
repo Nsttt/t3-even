@@ -1,0 +1,13 @@
+**
+!LICENSE
+!README.md
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps/bridge/package.json
+!apps/bridge/scripts/build.ts
+!apps/bridge/scripts/device.ts
+!apps/bridge/src/*.ts
+!packages/shared/package.json
+!packages/shared/src/*.ts
+**/*.test.ts

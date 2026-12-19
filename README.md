@@ -50,6 +50,24 @@ The bridge runs on a computer or server you control. Each instance serves **one 
 
 For an installed plugin, [Even Hub requires exact HTTPS origins](https://hub.evenrealities.com/docs/build/networking) and the widget has a fixed URL. **Each independent origin needs its own build.** You can also use the local QR demo above without an Even developer account.
 
+### Docker Compose
+
+Use [compose.yaml](compose.yaml) with Docker Compose v2 or newer. The image contains the API bridge for Linux AMD64 and ARM64. Set `T3_URL` to your **T3 Code server**, reachable from both the container and your browser. Use HTTPS for a remote server. Inside Docker, `127.0.0.1` refers to the container itself.
+
+```sh
+export T3_URL=https://t3.example.com
+docker compose pull
+docker compose run --rm -p 127.0.0.1:7375:7375 bridge --sign-in
+docker compose up -d
+docker compose exec bridge node apps/bridge/scripts/device.ts pair
+```
+
+Open the printed sign-in URL in your browser. Only the sign-in command publishes the callback on port 7375. For a remote Docker host, first run `ssh -N -L 7375:127.0.0.1:7375 user@host` on your workstation. Repeat the sign-in command when the session expires.
+
+The running service publishes the enrolled API on `127.0.0.1:7374`. Use the [HTTPS proxy example below](#run-behind-a-local-https-proxy) on the Docker host. Use that proxy's HTTPS origin for `T3_EVEN_ORIGIN` when you build the plugin. Enter the phone pairing code in plugin settings. To revoke access, run `docker compose exec bridge node apps/bridge/scripts/device.ts revoke`.
+
+The `bridge-data` volume holds the login and phone enrollment under `/data`. Keep it private. Run `docker compose pull && docker compose up -d` to upgrade. Removing the volume requires signing in and pairing again. To pin a release, set `T3_EVEN_IMAGE=ghcr.io/nsttt/t3-even:0.2.0` in your Compose `.env` file. For a local build, run `docker build -t t3-even:local .`, export `T3_EVEN_IMAGE=t3-even:local` and skip the pull.
+
 ### Run behind a local HTTPS proxy
 
 Use Node 24 or newer and pnpm 12. Extract the bridge archive from a GitHub Release and run these commands inside it. The archive is API-only. Use the full source from the same tag and `pnpm install --frozen-lockfile` for packaging, preview or the QR demo.
@@ -146,7 +164,9 @@ See Even's [Widgets](https://hub.evenrealities.com/docs/build/widgets), [Notific
 
 Use Conventional Commits on `main`. Release Please opens or updates a release PR after verification. A `feat:` changes the minor version and a `fix:` changes the patch version. Merging the release PR updates the root and both app versions, `apps/even/app.json`, the release manifest and changelog, then creates a `vX.Y.Z` tag and GitHub Release. The workflow uses the built-in token. Forks must allow Actions to create pull requests.
 
-Every release includes `t3-even-bridge-vX.Y.Z.tar.gz` for self-hosting. To also attach a store package, set **public** GitHub Actions repository variables `EVEN_STORE_PACKAGE_ID` and `EVEN_STORE_ORIGIN`, plus `EVEN_STORE_PATH` if needed. Leave them unset for bridge-only releases. To add missing assets later, run **Verify and release** against the release tag. The workflow never signs into Even Hub.
+Every release includes `t3-even-bridge-vX.Y.Z.tar.gz` for self-hosting. The workflow publishes `ghcr.io/nsttt/t3-even:X.Y.Z` from the same commit using GitHub's built-in token. Only the latest stable GitHub Release updates the `latest` image tag. After the first push, check package visibility in GitHub Packages and make it public to allow anonymous pulls.
+
+To also attach a store package, set **public** GitHub Actions repository variables `EVEN_STORE_PACKAGE_ID` and `EVEN_STORE_ORIGIN`, plus `EVEN_STORE_PATH` if needed. Leave them unset for bridge-only releases. To retry image publishing or add missing assets later, run **Verify and release** against the release tag. The workflow never signs into Even Hub.
 
 To package locally, use the full tagged source with your own origin and package ID as above.
 
@@ -195,6 +215,7 @@ Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed o
 --interval <s>        Seconds between T3 polls (default: 5)
 --no-browser          Print the T3 sign-in link instead of opening it
 --behind-proxy        Enrolled API on loopback behind a local HTTPS proxy
+--container           Enrolled API on port 7374 inside the Docker network
 --gateway <dir>       Enrolled API with mutual TLS for a remote proxy
 --allow-preview       Serve preview files behind a restricted gateway route
 --sign-in             Save a T3 session and exit

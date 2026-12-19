@@ -43,8 +43,8 @@ export async function pendingRequest<T>(
 
 /**
  * MCP client for one T3 environment. T3 only signs outside clients in over HTTPS or a
- * loopback redirect, so the bridge keeps a 127.0.0.1 callback listener and opens the
- * approval page in a local browser when supported.
+ * loopback redirect. The browser always returns to 127.0.0.1, including when
+ * Docker forwards the callback into a one-off sign-in container.
  */
 export class T3Client {
   readonly origin: string;
@@ -56,11 +56,13 @@ export class T3Client {
 
   readonly #openBrowser: boolean;
   readonly #unattended: boolean;
+  readonly #containerCallback: boolean;
 
-  constructor(origin: string, options: { openBrowser: boolean; unattended?: boolean }) {
+  constructor(origin: string, options: { openBrowser: boolean; unattended?: boolean; containerCallback?: boolean }) {
     this.origin = origin;
     this.#openBrowser = options.openBrowser;
     this.#unattended = options.unattended ?? false;
+    this.#containerCallback = options.containerCallback ?? false;
   }
 
   async features(): Promise<T3Features> {
@@ -226,7 +228,8 @@ export class T3Client {
           pending.reject(new Error(`T3 sign-in failed: ${reason}`));
         }
       });
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const listen = this.#containerCallback ? { host: "0.0.0.0", port: 7375 } : { host: "127.0.0.1", port: 0 };
+      await new Promise<void>((resolve) => server.listen(listen, resolve));
       this.#callback = server;
     }
     const { port } = this.#callback.address() as AddressInfo;
