@@ -49,3 +49,14 @@ it("rejects conflicting gateway or listener flags", () => {
     expect(result.stderr.toString()).toMatch(/only listens on 127\.0\.0\.1|gateway cannot run Vite/);
   }
 });
+
+it("keeps Docker in enrolled API mode and requires an explicit T3 address", () => {
+  for (const flags of [[], ["--allow-preview"], ["--behind-proxy"], ["--gateway", "certs"], ["--dev"]]) {
+    const result = spawnSync(process.execPath, ["src/main.ts", "--container", ...flags], {
+      env: { ...process.env, T3_URL: flags.length ? "http://127.0.0.1:1" : "" },
+      timeout: 5000,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr.toString()).toMatch(/Set T3_URL|--container cannot use|gateway cannot run Vite/);
+  }
+});

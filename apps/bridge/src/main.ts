@@ -16,12 +16,13 @@ const { values } = parseArgs({
   options: {
     t3: { type: "string" },
     host: { type: "string" },
-    port: { type: "string", default: "7373" },
+    port: { type: "string" },
     "public-host": { type: "string" },
     interval: { type: "string", default: "5" },
     dev: { type: "boolean", default: false },
     gateway: { type: "string" },
     "behind-proxy": { type: "boolean" },
+    container: { type: "boolean" },
     "allow-preview": { type: "boolean" },
     "sign-in": { type: "boolean" },
     "no-browser": { type: "boolean", default: false },
@@ -35,12 +36,13 @@ if (values.help) {
 Options:
   --t3 <url>            T3 environment origin (default: the local T3 server)
   --host <addr>         Address to listen on (default: 0.0.0.0)
-  --port <n>            Port to listen on (default: 7373)
+  --port <n>            Port to listen on (default: 7373, container: 7374)
   --public-host <addr>  Address the phone uses for the QR code (default: default route)
   --interval <s>        Seconds between T3 polls (default: 5)
   --dev                 Serve the glasses app from Vite with hot reload
   --gateway <dir>       API only, with mutual TLS and device enrollment
   --behind-proxy        Enrolled API on 127.0.0.1 for a local HTTPS reverse proxy
+  --container           Enrolled API for Docker, publish only on host loopback
   --allow-preview       Serve preview files behind a LAN-restricted gateway route
   --sign-in             Sign into T3 locally and exit without serving the inbox
   --no-browser          Print the T3 sign-in link instead of opening it`);
@@ -81,16 +83,25 @@ function defaultRouteAddress(): Promise<string | undefined> {
   });
 }
 
-const origin = new URL(values.t3 ?? process.env.T3_URL ?? localT3Origin()).origin;
-const port = Number(values.port);
+const target = values.t3 ?? process.env.T3_URL;
+if (values.container && !target) throw new Error("Set T3_URL to the T3 server origin reachable from Docker.");
+const origin = new URL(target ?? localT3Origin()).origin;
+const port = Number(values.port ?? (values.container ? 7374 : 7373));
 const certDir = values.gateway;
+if (values.container && (certDir !== undefined || values["behind-proxy"] || values["allow-preview"])) {
+  throw new Error("--container cannot use --gateway, --behind-proxy or --allow-preview.");
+}
 if (certDir === "") throw new Error("--gateway requires a certificate directory.");
 if (values["behind-proxy"] && (certDir || (values.host && values.host !== "127.0.0.1"))) {
   throw new Error("--behind-proxy only listens on 127.0.0.1 and cannot use --gateway.");
 }
-const gateway = !!certDir || !!values["behind-proxy"];
+const gateway = !!certDir || !!values["behind-proxy"] || !!values.container;
 if (gateway && values.dev) throw new Error("The gateway cannot run Vite.");
-const t3 = new T3Client(origin, { openBrowser: !values["no-browser"], unattended: gateway });
+const t3 = new T3Client(origin, {
+  openBrowser: !values.container && !values["no-browser"],
+  unattended: gateway && !values["sign-in"],
+  containerCallback: values.container && values["sign-in"],
+});
 if (values["sign-in"]) {
   await t3.call("t3_project_list", { limit: 1 });
   await t3.close();

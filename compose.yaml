@@ -1,0 +1,17 @@
+services:
+  bridge:
+    image: ${T3_EVEN_IMAGE:-ghcr.io/nsttt/t3-even:latest}
+    restart: unless-stopped
+    environment:
+      T3_URL: ${T3_URL:?Set T3_URL to the T3 server origin reachable from the container and browser}
+    ports:
+      - "127.0.0.1:7374:7374"
+    volumes:
+      - bridge-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  bridge-data:
