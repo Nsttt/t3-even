@@ -42,9 +42,9 @@
       "failed": "1 failed",
       "running": "2 running",
       "done": "4 completed",
-      "first": "Ask  Mac / Web / Cache images",
+      "first": "Ask  Dev / Web / Cache images",
       "second": "Review  PC / API / Migration",
-      "third": "Failed  Mac / Web / Checkout",
+      "third": "Failed  Dev / Web / Checkout",
       "fourth": "Running  PC / Docs / Guide"
     }
   },

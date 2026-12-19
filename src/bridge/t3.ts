@@ -12,6 +12,7 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { readJson, writeJson } from "./store.ts";
+import pkg from "../../package.json" with { type: "json" };
 
 interface SavedAuth {
   origin?: string;
@@ -43,7 +44,7 @@ export async function pendingRequest<T>(
 /**
  * MCP client for one T3 environment. T3 only signs outside clients in over HTTPS or a
  * loopback redirect, so the bridge keeps a 127.0.0.1 callback listener and opens the
- * approval page in the Mac's browser.
+ * approval page in a local browser when supported.
  */
 export class T3Client {
   readonly origin: string;
@@ -125,7 +126,7 @@ export class T3Client {
       const saved = readJson<SavedAuth>("auth.json");
       const access = saved?.origin === this.origin && saved.tokens?.access_token;
       if (!access) throw new Error("Sign in to T3 locally.");
-      const client = new Client({ name: "t3-even", version: "0.1.0" });
+      const client = new Client({ name: pkg.name, version: pkg.version });
       await client.connect(
         new StreamableHTTPClientTransport(url, {
           requestInit: { headers: { authorization: `Bearer ${access}` }, redirect: "error" },
@@ -137,7 +138,7 @@ export class T3Client {
     const redirectUrl = await this.#listenForCallback();
     const provider = this.#provider(redirectUrl);
     const attempt = async () => {
-      const client = new Client({ name: "t3-even", version: "0.1.0" });
+      const client = new Client({ name: pkg.name, version: pkg.version });
       await client.connect(new StreamableHTTPClientTransport(url, { authProvider: provider }));
       return client;
     };

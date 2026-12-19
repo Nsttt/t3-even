@@ -16,6 +16,7 @@ import { navigate, type Effect, type Input } from "./navigation.ts";
 import { dashboardUrl, pair, pairingCode, savedPairing } from "./pairing.ts";
 import { buildPage, diffPage, type AppState, type Page } from "./screens.ts";
 
+declare const __STORE_BUILD__: boolean;
 declare const __BRIDGE_ORIGIN__: string;
 declare const __BINDING_KEY__: string;
 
@@ -267,7 +268,7 @@ async function refresh(): Promise<void> {
     statusEl.textContent = "Connected to t3-even.";
   } catch {
     if (activeKey !== key) return;
-    statusEl.textContent = "Check your Mac connection and pairing. Retrying...";
+    statusEl.textContent = "Check your bridge connection and pairing. Retrying...";
     setState({ ...state, snapshot: { ...state.snapshot, error: "offline" } });
   } finally {
     refreshing = false;
@@ -293,8 +294,8 @@ function settings(bridge: EvenAppBridge): void {
     try {
       note.textContent =
         dashboardUrl(endpoint.value) === __BRIDGE_ORIGIN__
-          ? "Use the HTTPS address of your Mac bridge."
-          : `This changes the interactive inbox only. The widget and alerts use ${__BRIDGE_ORIGIN__}.`;
+          ? "Use the HTTPS address of your bridge."
+          : `This changes the interactive inbox only. The widget stays on ${__BRIDGE_ORIGIN__}.`;
     } catch {
       note.textContent = "Enter an HTTPS URL without credentials, a query or a fragment.";
     }
@@ -328,8 +329,8 @@ function settings(bridge: EvenAppBridge): void {
       setState({ snapshot: { entries: [], error: "connecting" }, screen: { kind: "inbox" }, view: null, notice: null });
       result.textContent =
         apiOrigin === __BRIDGE_ORIGIN__
-          ? "Saved. Close settings to refresh the Dashboard. Exit the plugin for alerts."
-          : "Inbox paired. Widget and notification settings are unchanged.";
+          ? "Saved. Close settings to refresh the Dashboard." + (__STORE_BUILD__ ? "" : " Exit the plugin for alerts.")
+          : "Inbox paired. The widget still uses the original URL.";
       reconnect();
     } catch {
       result.textContent = "Could not pair. Check the URL, pairing code and network permission in Even Hub.";
@@ -373,7 +374,7 @@ async function main(): Promise<void> {
   window.addEventListener("online", reconnect);
   key = await resolveKey(bridge);
   if (!key) {
-    statusEl.textContent = apiOrigin ? "Pair your Mac to start." : "Scan the QR code that t3-even printed.";
+    statusEl.textContent = apiOrigin ? "Pair your bridge to start." : "Scan the QR code that t3-even printed.";
     return;
   }
   reconnect();

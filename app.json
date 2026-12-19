@@ -1,5 +1,5 @@
 {
-  "package_id": "com.nstlopez.t3even",
+  "package_id": "com.example.t3even",
   "edition": "202601",
   "name": "T3 Code",
   "version": "0.1.2",
@@ -9,7 +9,7 @@
   "permissions": [
     {
       "name": "network",
-      "desc": "Connect to your Mac bridge to read the T3 inbox and answer questions.",
+      "desc": "Connect to your self-hosted bridge to read the T3 inbox and answer questions.",
       "whitelist": ["https://bridge.invalid"]
     }
   ],

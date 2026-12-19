@@ -1,0 +1,92 @@
+name: Verify and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: # Run on an existing release tag to retry missing assets.
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  release:
+    if: github.event_name == 'push'
+    needs: verify
+    concurrency: release-please-main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.please.outputs.tag_name }}
+      sha: ${{ steps.please.outputs.sha }}
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: please
+
+  assets:
+    needs: [verify, release]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      (needs.release.outputs.tag != '' ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release.outputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Package and attach the self-hosted bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
+          file="t3-even-bridge-$TAG.tar.gz"
+          if grep -Fxq "$file" "$RUNNER_TEMP/assets"; then exit 0; fi
+          git archive --prefix="t3-even-$TAG/" -o "$file" HEAD \
+            LICENSE README.md package.json pnpm-lock.yaml src/bridge src/shared scripts/device.ts ':!*.test.ts'
+          gh release upload "$TAG" "$file"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: vars.EVEN_STORE_ORIGIN || vars.EVEN_STORE_PACKAGE_ID
+      - name: Build for the configured Even Hub deployment
+        if: vars.EVEN_STORE_ORIGIN || vars.EVEN_STORE_PACKAGE_ID
+        env:
+          T3_EVEN_PACKAGE_ID: ${{ vars.EVEN_STORE_PACKAGE_ID }}
+          T3_EVEN_ORIGIN: ${{ vars.EVEN_STORE_ORIGIN }}
+          T3_EVEN_PATH: ${{ vars.EVEN_STORE_PATH }}
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm pack:store
+      - name: Attach the store package
+        if: vars.EVEN_STORE_ORIGIN || vars.EVEN_STORE_PACKAGE_ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="t3-even-${TAG#v}.ehpk"
+          if grep -Fxq "$file" "$RUNNER_TEMP/assets"; then exit 0; fi
+          gh release upload "$TAG" "$file"

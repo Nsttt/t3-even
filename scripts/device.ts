@@ -6,7 +6,7 @@ if (process.argv[2] === "pair") {
   console.log("Enter this one-time code in Even Hub within ten minutes:", device.enroll());
 } else if (process.argv[2] === "revoke") {
   device.revoke();
-  console.log("Phone access revoked. Build a new Private package before pairing again.");
+  console.log("Phone access revoked. Rebuild Private packages to renew the notification URL.");
 } else {
   throw new Error("Expected pair or revoke.");
 }

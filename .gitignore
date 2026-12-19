@@ -4,3 +4,6 @@ dist/
 .DS_Store
 app.generated.json
 /icon.png
+.pack-test-*/
+.env
+.env.*

@@ -14,12 +14,13 @@ import { T3Client } from "./t3.ts";
 const { values } = parseArgs({
   options: {
     t3: { type: "string" },
-    host: { type: "string", default: "0.0.0.0" },
+    host: { type: "string" },
     port: { type: "string", default: "7373" },
     "public-host": { type: "string" },
     interval: { type: "string", default: "5" },
     dev: { type: "boolean", default: false },
     gateway: { type: "string" },
+    "behind-proxy": { type: "boolean" },
     "allow-preview": { type: "boolean" },
     "sign-in": { type: "boolean" },
     "no-browser": { type: "boolean", default: false },
@@ -34,10 +35,11 @@ Options:
   --t3 <url>            T3 environment origin (default: the local T3 server)
   --host <addr>         Address to listen on (default: 0.0.0.0)
   --port <n>            Port to listen on (default: 7373)
-  --public-host <addr>  Address the phone uses, for the QR code (default: tailnet, then LAN)
+  --public-host <addr>  Address the phone uses for the QR code (default: default route)
   --interval <s>        Seconds between T3 polls (default: 5)
   --dev                 Serve the glasses app from Vite with hot reload
   --gateway <dir>       API only, with mutual TLS and device enrollment
+  --behind-proxy        Enrolled API on 127.0.0.1 for a local HTTPS reverse proxy
   --allow-preview       Serve preview files behind a LAN-restricted gateway route
   --sign-in             Sign into T3 locally and exit without serving the inbox
   --no-browser          Print the T3 sign-in link instead of opening it`);
@@ -54,20 +56,12 @@ function localT3Origin(): string {
   return "http://127.0.0.1:3773";
 }
 
-/**
- * Prefers a Tailscale (100.64.0.0/10) address so the phone can reach the bridge away from home,
- * then the default route's address; overlay networks like ZeroTier also use private ranges.
- */
 async function phoneReachableHost(): Promise<string> {
   const addresses = Object.values(networkInterfaces())
     .flat()
     .filter((info) => info?.family === "IPv4" && !info.internal)
     .map((info) => info!.address);
-  const tailnet = addresses.find((address) => {
-    const [a, b] = address.split(".").map(Number);
-    return a === 100 && b! >= 64 && b! <= 127;
-  });
-  return tailnet ?? (await defaultRouteAddress()) ?? addresses[0] ?? "127.0.0.1";
+  return (await defaultRouteAddress()) ?? addresses[0] ?? "127.0.0.1";
 }
 
 // Connecting a UDP socket picks the outgoing interface without sending a packet.
@@ -88,9 +82,14 @@ function defaultRouteAddress(): Promise<string | undefined> {
 
 const origin = new URL(values.t3 ?? process.env.T3_URL ?? localT3Origin()).origin;
 const port = Number(values.port);
-const gateway = values.gateway;
+const certDir = values.gateway;
+if (certDir === "") throw new Error("--gateway requires a certificate directory.");
+if (values["behind-proxy"] && (certDir || (values.host && values.host !== "127.0.0.1"))) {
+  throw new Error("--behind-proxy only listens on 127.0.0.1 and cannot use --gateway.");
+}
+const gateway = !!certDir || !!values["behind-proxy"];
 if (gateway && values.dev) throw new Error("The gateway cannot run Vite.");
-const t3 = new T3Client(origin, { openBrowser: !values["no-browser"], unattended: !!gateway });
+const t3 = new T3Client(origin, { openBrowser: !values["no-browser"], unattended: gateway });
 if (values["sign-in"]) {
   await t3.call("t3_project_list", { limit: 1 });
   await t3.close();
@@ -116,11 +115,11 @@ const { server, use } = createBridgeServer({
   notifications,
   device: gateway ? new Device() : undefined,
   allowPreview: values["allow-preview"],
-  tls: gateway
+  tls: certDir
     ? {
-        cert: readFileSync(join(gateway, "bridge.crt")),
-        key: readFileSync(join(gateway, "bridge.key")),
-        ca: readFileSync(join(gateway, "proxy.crt")),
+        cert: readFileSync(join(certDir, "bridge.crt")),
+        key: readFileSync(join(certDir, "bridge.key")),
+        ca: readFileSync(join(certDir, "proxy.crt")),
         requestCert: true,
         rejectUnauthorized: true,
         minVersion: "TLSv1.2",
@@ -142,8 +141,14 @@ if (!gateway) await t3.call("t3_project_list", { limit: 1 });
 inbox.start();
 
 const publicHost = gateway ? null : (values["public-host"] ?? (await phoneReachableHost()));
-server.listen(port, values.host, () => {
-  if (gateway) return console.log("Even API gateway listening with mutual TLS.");
+const host = values["behind-proxy"] ? "127.0.0.1" : (values.host ?? "0.0.0.0");
+server.listen(port, host, () => {
+  if (certDir) return console.log("Even API gateway listening with mutual TLS.");
+  if (gateway) {
+    const address = server.address();
+    if (address && typeof address !== "string") console.log(`Even API on ${address.address}:${address.port}.`);
+    return;
+  }
   const url = `http://${publicHost}:${port}/?k=${key}`;
   console.log(`\nt3-even is serving the glasses app. Scan with the Even app (Even Hub → developer QR):\n  ${url}\n`);
   qrcode.generate(url, { small: true });
