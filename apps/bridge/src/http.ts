@@ -4,12 +4,13 @@ import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer, type ServerOptions } from "node:https";
 import { extname, join, normalize, sep } from "node:path";
-import type { Answers } from "@t3-even/shared/model";
+import type { Answers, InboxSnapshot } from "@t3-even/shared/model";
 import type { Device } from "./device.ts";
 import type { Inbox } from "./inbox.ts";
 import type { Notifications } from "./notifications.ts";
+import { MAX_AUDIO_BYTES, MIN_AUDIO_BYTES, TranscriptionError, type Transcriber } from "./speech.ts";
 import type { T3Client } from "./t3.ts";
-import { answerQuestion, readThreadView } from "./threads.ts";
+import { answerQuestion, launchThread, MAX_PROMPT_CHARS, readThreadView, sendPrompt } from "./threads.ts";
 import { widgetData } from "./widget.ts";
 
 type Middleware = (request: IncomingMessage, response: ServerResponse, next: () => void) => void;
@@ -25,11 +26,14 @@ export interface HttpOptions {
   /** Must be restricted to trusted clients by the mutually authenticated proxy. */
   readonly allowPreview?: boolean;
   readonly tls?: ServerOptions;
+  /** Turns recorded speech into prompt text. Voice prompts are hidden without one. */
+  readonly transcriber?: Transcriber;
   /** Built glasses app, served when no dev middleware is given. */
   readonly staticDir: string;
 }
 
-const THREAD_ROUTE = /^\/api\/threads\/([A-Za-z0-9:_-]{1,200})(\/answer)?$/;
+const THREAD_ROUTE = /^\/api\/threads\/([A-Za-z0-9:_-]{1,200})(\/answer|\/prompt)?$/;
+const PROJECT_ROUTE = /^\/api\/projects\/([A-Za-z0-9:_-]{1,200})\/threads$/;
 const MAX_BODY_BYTES = 16 * 1024;
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -117,7 +121,8 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
       "cache-control": "no-store",
       connection: "keep-alive",
     });
-    const send = (snapshot: unknown) => response.write(`event: inbox\ndata: ${JSON.stringify(snapshot)}\n\n`);
+    const send = (snapshot: InboxSnapshot) =>
+      response.write(`event: inbox\ndata: ${JSON.stringify(withVoice(options, snapshot))}\n\n`);
     send(inbox.snapshot);
     const unsubscribe = inbox.subscribe(send);
     // Keeps phone and proxy idle timers from closing a quiet stream.
@@ -129,8 +134,38 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/inbox") {
-    sendJson(response, 200, inbox.snapshot);
+    sendJson(response, 200, withVoice(options, inbox.snapshot));
     return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/transcribe") {
+    if (!options.transcriber) return sendJson(response, 503, { error: "Voice prompts are not set up on the bridge." });
+    const audio = await readRaw(request, MAX_AUDIO_BYTES);
+    if (!audio) return sendJson(response, 413, { error: "Recording too long." });
+    if (audio.length < MIN_AUDIO_BYTES) return sendJson(response, 400, { error: "Recording too short." });
+    try {
+      // An odd trailing byte cannot be a 16-bit sample.
+      const text = await options.transcriber.transcribe(audio.subarray(0, audio.length & ~1));
+      return sendJson(response, 200, { text });
+    } catch (error) {
+      if (!(error instanceof TranscriptionError)) throw error;
+      console.error(error.message);
+      return sendJson(response, 502, { error: "Transcription failed." });
+    }
+  }
+  if (request.method === "GET" && url.pathname === "/api/projects") {
+    sendJson(response, 200, { projects: await inbox.projects() });
+    return;
+  }
+  const project = PROJECT_ROUTE.exec(url.pathname);
+  if (project?.[1]) {
+    if (!inbox.hasProject(project[1])) return sendJson(response, 404, { error: "Open the project list first." });
+    if (request.method === "GET") return sendJson(response, 200, { entries: await inbox.projectThreads(project[1]) });
+    if (request.method === "POST") {
+      const message = promptBody(await readBody(request));
+      if (!message) return sendJson(response, 400, { error: "Expected { message }." });
+      await launchThread(t3, inbox, project[1], message);
+      return sendJson(response, 200, { ok: true });
+    }
   }
   const match = THREAD_ROUTE.exec(url.pathname);
   if (options.device && match?.[1] && !inbox.entry(match[1])) {
@@ -140,7 +175,13 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
     sendJson(response, 200, await readThreadView(t3, inbox, match[1]));
     return;
   }
-  if (match?.[1] && match[2] && request.method === "POST") {
+  if (match?.[1] && match[2] === "/prompt" && request.method === "POST") {
+    const message = promptBody(await readBody(request));
+    if (!message) return sendJson(response, 400, { error: "Expected { message }." });
+    await sendPrompt(t3, inbox, match[1], message);
+    return sendJson(response, 200, { ok: true });
+  }
+  if (match?.[1] && match[2] === "/answer" && request.method === "POST") {
     const body = await readBody(request);
     if (typeof body?.requestId !== "string" || typeof body.answers !== "object" || body.answers === null) {
       sendJson(response, 400, { error: "Expected { requestId, answers }." });
@@ -155,6 +196,15 @@ async function handleApi(options: HttpOptions, request: IncomingMessage, respons
     return;
   }
   sendJson(response, 404, { error: "Not found." });
+}
+
+function withVoice({ transcriber }: HttpOptions, snapshot: InboxSnapshot): InboxSnapshot {
+  return transcriber ? { ...snapshot, voice: true } : snapshot;
+}
+
+function promptBody(body: Record<string, unknown> | undefined): string | undefined {
+  const message = typeof body?.message === "string" ? body.message.trim() : "";
+  return message && message.length <= MAX_PROMPT_CHARS ? message : undefined;
 }
 
 function widgetBinding({ key, t3 }: HttpOptions): string {
@@ -229,16 +279,22 @@ function matches(presented: string, key: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-async function readBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+async function readRaw(request: IncomingMessage, max: number): Promise<Buffer | undefined> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY_BYTES) return undefined;
+    if (size > max) return undefined;
     chunks.push(chunk as Buffer);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  const raw = await readRaw(request, MAX_BODY_BYTES);
+  if (!raw) return undefined;
   try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const value: unknown = JSON.parse(raw.toString("utf8"));
     return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
   } catch {
     return undefined;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Attention, InboxEntry, InboxSnapshot } from "@t3-even/shared/model";
+import type { Attention, InboxEntry, InboxSnapshot, ProjectEntry, ThreadEntry } from "@t3-even/shared/model";
 import { pendingRequest, type T3Client } from "./t3.ts";
 
 /** The `t3_thread_list` fields the inbox reads. */
@@ -23,6 +23,8 @@ interface Project {
 const ORDER: ReadonlyArray<Attention> = ["question", "approval", "failed", "done", "running"];
 // A G2 list holds at most 20 items.
 export const INBOX_LIMIT = 20;
+// Browsing keeps one row for "new thread", like the inbox keeps one for "projects".
+export const BROWSE_LIMIT = INBOX_LIMIT - 1;
 
 /** `hasQuestion` only matters for a waiting thread: MCP lists questions, never approvals. */
 export function attentionFor(status: string, hasQuestion: boolean): Attention | null {
@@ -85,6 +87,10 @@ export class Inbox {
   #localLabel?: string;
   #links: Source[] = [];
   #threads = new Map<string, ThreadInfo>();
+  #sourceList: Source[] = [];
+  // Only handles the phone was shown may be read or prompted, so browsing registers them here.
+  #browsedProjects = new Map<string, { source: Source; project: Project }>();
+  #browsed = new Map<string, { info: ThreadInfo; entry: ThreadEntry }>();
   online = new Set<string>();
   offline = new Set<string>();
   #listeners = new Set<(snapshot: InboxSnapshot) => void>();
@@ -121,15 +127,76 @@ export class Inbox {
   }
 
   thread(threadId: string): ThreadInfo | undefined {
-    return this.#threads.get(threadId);
+    return this.#threads.get(threadId) ?? this.#browsed.get(threadId)?.info;
   }
 
-  entry(threadId: string): InboxEntry | undefined {
-    return this.snapshot.entries.find((entry) => entry.threadId === threadId);
+  entry(threadId: string): ThreadEntry | undefined {
+    return this.snapshot.entries.find((entry) => entry.threadId === threadId) ?? this.#browsed.get(threadId)?.entry;
   }
 
   requestIds(threadId: string): string[] {
-    return this.#threads.get(threadId)?.requestIds ?? [];
+    return this.thread(threadId)?.requestIds ?? [];
+  }
+
+  /** Projects on every machine that answered the last poll. */
+  async projects(): Promise<ProjectEntry[]> {
+    const signal = AbortSignal.timeout(5000);
+    const sources = this.#sourceList.filter((source) => this.online.has(source.environmentId ?? ""));
+    const lists = await Promise.allSettled(
+      sources.map(async (source) => ({ source, list: await this.#projectList(source.environmentId, signal) })),
+    );
+    const known = new Map<string, { source: Source; project: Project }>();
+    const projects: ProjectEntry[] = [];
+    for (const result of lists) {
+      if (result.status === "rejected") continue;
+      const { source, list } = result.value;
+      for (const project of list) {
+        const projectId = handle(source, project.id);
+        known.set(projectId, { source, project });
+        projects.push({ projectId, title: project.title, ...(source.label ? { machine: source.label } : {}) });
+      }
+    }
+    if (!known.size && lists.length) throw new Error("No T3 environment available");
+    this.#browsedProjects = known;
+    return projects;
+  }
+
+  hasProject(projectId: string): boolean {
+    return this.#browsedProjects.has(projectId);
+  }
+
+  /** Recent threads in one project, settled or not, newest first. */
+  async projectThreads(projectId: string): Promise<ThreadEntry[]> {
+    const known = this.#browsedProjects.get(projectId);
+    if (!known) throw new Error("Project unavailable");
+    const { source, project } = known;
+    const signal = AbortSignal.timeout(5000);
+    const result = await this.#t3.call<{ threads: ListedThread[] }>(
+      "t3_thread_list",
+      {
+        ...(source.environmentId ? { environmentId: source.environmentId } : {}),
+        projectId: project.id,
+        includeSubagents: false,
+        limit: BROWSE_LIMIT,
+      },
+      signal,
+    );
+    const browsed = new Map<string, { info: ThreadInfo; entry: ThreadEntry }>();
+    for (const listed of result.threads.slice(0, BROWSE_LIMIT)) {
+      const { id, info, attention } = await this.#describe(source, { ...listed, projectId: project.id }, signal);
+      browsed.set(id, { info, entry: toEntry(source, id, listed, attention ?? "idle", project.title) });
+    }
+    this.#browsed = browsed;
+    return [...browsed.values()].map(({ entry }) => entry);
+  }
+
+  /** Where `t3_thread_launch` should start a thread for a browsed project. */
+  projectTarget(projectId: string) {
+    const known = this.#browsedProjects.get(projectId);
+    if (!known) throw new Error("Project unavailable");
+    return known.source.environmentId
+      ? { environmentId: known.source.environmentId, projectId: known.project.id }
+      : { projectId: known.project.id };
   }
 
   poll(): Promise<void> {
@@ -140,7 +207,7 @@ export class Inbox {
   }
 
   target(id: string) {
-    const thread = this.#threads.get(id);
+    const thread = this.thread(id);
     if (!thread) throw new Error("Thread unavailable");
     return thread.environmentId
       ? { environmentId: thread.environmentId, threadId: thread.threadId }
@@ -178,6 +245,7 @@ export class Inbox {
   async #poll(): Promise<void> {
     try {
       const sources = await this.#sources();
+      this.#sourceList = sources;
       const results = await Promise.allSettled(sources.map((source) => this.#readSource(source)));
       const threads = new Map<string, ThreadInfo>();
       const entries: InboxEntry[] = [];
@@ -255,40 +323,46 @@ export class Inbox {
     const entries: InboxEntry[] = [];
     const threads = new Map<string, ThreadInfo>();
     for (const thread of unique.values()) {
-      const id = handle(source, thread.threadId);
-      const waiting = thread.waitingForInput ?? (thread.status === "waiting" && thread.pendingRequestCount !== 0);
-      let requestIds: string[] = [];
-      if (waiting) {
-        const cached = this.#threads.get(id);
-        requestIds =
-          cached?.updatedAt === thread.updatedAt && (cached.waitingForInput ?? cached.status === "waiting")
-            ? cached.requestIds
-            : (
-                await pendingRequest<{ requestIds: string[] }>(
-                  this.#t3,
-                  "list",
-                  { ...target, threadId: thread.threadId },
-                  signal,
-                )
-              ).requestIds;
-      }
-      const attention = waiting
-        ? attentionFor("waiting", requestIds.length > 0)
-        : attentionFor(thread.status === "waiting" ? "running" : thread.status, false);
+      const { id, info, attention } = await this.#describe(source, thread, signal);
       if (!attention) continue;
-      const projectTitle = titles.get(thread.projectId ?? "") ?? (thread.projectId ? "Project" : "Scratch");
-      threads.set(id, { ...thread, environmentId, requestIds });
-      entries.push({
-        threadId: id,
-        projectTitle,
-        title: thread.title,
-        status: thread.status,
-        attention,
-        updatedAt: thread.updatedAt,
-        ...(source.label ? { machine: source.label } : {}),
-      });
+      threads.set(id, info);
+      entries.push(
+        toEntry(
+          source,
+          id,
+          thread,
+          attention,
+          titles.get(thread.projectId ?? "") ?? (thread.projectId ? "Project" : "Scratch"),
+        ),
+      );
     }
     return { threads, entries };
+  }
+
+  async #describe(source: Source, thread: ListedThread, signal: AbortSignal) {
+    const { environmentId } = source;
+    const id = handle(source, thread.threadId);
+    const waiting = thread.waitingForInput ?? (thread.status === "waiting" && thread.pendingRequestCount !== 0);
+    let requestIds: string[] = [];
+    if (waiting) {
+      const cached = this.thread(id);
+      requestIds =
+        cached?.updatedAt === thread.updatedAt && (cached.waitingForInput ?? cached.status === "waiting")
+          ? cached.requestIds
+          : (
+              await pendingRequest<{ requestIds: string[] }>(
+                this.#t3,
+                "list",
+                { ...(environmentId ? { environmentId } : {}), threadId: thread.threadId },
+                signal,
+              )
+            ).requestIds;
+    }
+    const attention = waiting
+      ? attentionFor("waiting", requestIds.length > 0)
+      : attentionFor(thread.status === "waiting" ? "running" : thread.status, false);
+    const info: ThreadInfo = { ...thread, requestIds, ...(environmentId ? { environmentId } : {}) };
+    return { id, info, attention };
   }
 
   async #projectList(environmentId: string | undefined, signal: AbortSignal): Promise<Project[]> {
@@ -319,6 +393,24 @@ export class Inbox {
     this.snapshot = snapshot;
     for (const listener of this.#listeners) listener(snapshot);
   }
+}
+
+function toEntry<A extends ThreadEntry["attention"]>(
+  source: Source,
+  threadId: string,
+  thread: ListedThread,
+  attention: A,
+  projectTitle: string,
+): ThreadEntry & { attention: A } {
+  return {
+    threadId,
+    projectTitle,
+    title: thread.title,
+    status: thread.status,
+    attention,
+    updatedAt: thread.updatedAt,
+    ...(source.label ? { machine: source.label } : {}),
+  };
 }
 
 async function mapLimit<T, R>(items: ReadonlyArray<T>, limit: number, run: (item: T) => Promise<R>): Promise<R[]> {

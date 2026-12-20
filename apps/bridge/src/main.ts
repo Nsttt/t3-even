@@ -9,6 +9,7 @@ import { Device } from "./device.ts";
 import { createBridgeServer } from "./http.ts";
 import { Inbox } from "./inbox.ts";
 import { digest, Notifications, type NotificationState } from "./notifications.ts";
+import { transcriberFromEnv } from "./speech.ts";
 import { glassesKey, readJson, stateDir, writeJson } from "./store.ts";
 import { T3Client } from "./t3.ts";
 
@@ -45,7 +46,13 @@ Options:
   --container           Enrolled API for Docker, publish only on host loopback
   --allow-preview       Serve preview files behind a LAN-restricted gateway route
   --sign-in             Sign into T3 locally and exit without serving the inbox
-  --no-browser          Print the T3 sign-in link instead of opening it`);
+  --no-browser          Print the T3 sign-in link instead of opening it
+
+Voice prompts (optional, any OpenAI-compatible speech-to-text API):
+  T3_EVEN_STT_URL       Base URL, e.g. https://api.openai.com/v1 or http://127.0.0.1:8000/v1
+  T3_EVEN_STT_KEY       Bearer key, if the service needs one
+  T3_EVEN_STT_MODEL     Model name (default: whisper-1)
+  T3_EVEN_STT_LANGUAGE  ISO-639-1 hint such as en, if you always speak one language`);
   process.exit(0);
 }
 
@@ -108,6 +115,7 @@ if (values["sign-in"]) {
   console.log("T3 sign-in verified.");
   process.exit(0);
 }
+const transcriber = transcriberFromEnv();
 const key = glassesKey();
 const notifyUser = gateway ? undefined : process.env.T3_EVEN_NOTIFY_USER;
 const queueFile = `notifications-${digest(JSON.stringify([origin, key, gateway ? "gateway" : notifyUser]))}.json`;
@@ -138,6 +146,7 @@ const { server, use } = createBridgeServer({
       }
     : undefined,
   notifyUser,
+  transcriber,
   traceNative: process.env.T3_EVEN_TRACE === "1",
   staticDir: join(root, "dist"),
 });
@@ -149,6 +158,11 @@ if (values.dev) {
 }
 
 console.log(`Connecting to T3 at ${origin} (state in ${stateDir})`);
+console.log(
+  transcriber
+    ? `Voice prompts transcribe on ${transcriber.destination}.`
+    : "Voice prompts off. Set T3_EVEN_STT_URL to enable.",
+);
 if (!gateway) await t3.call("t3_project_list", { limit: 1 });
 inbox.start();
 

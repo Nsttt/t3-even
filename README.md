@@ -1,6 +1,6 @@
 # t3-even
 
-A glanceable [T3 Code](https://github.com/pingdotgg/t3code) inbox for Even Realities G2 glasses. It shows which agents finished, failed, are still working, or are waiting on you. You can read the latest reply and answer an agent's multiple-choice questions with the ring or the temple touchpads.
+A glanceable [T3 Code](https://github.com/pingdotgg/t3code) inbox for Even Realities G2 glasses. It shows which agents finished, failed, are still working, or are waiting on you. You can read the latest reply and answer an agent's multiple-choice questions with the ring or the temple touchpads. Browse every project's recent threads, and, with [voice prompts](#voice-prompts) set up, speak a reply, a typed answer or a brand-new thread into the G2 microphones.
 
 The **Dashboard widget** combines counts from your T3 server and its linked machines. Expand it to see the machine, project and thread for the top four items, with questions, approvals and failures first. **Private builds** can send native notifications to alert you to new questions, tool approvals and failures while the interactive plugin is closed. Completions stay quiet.
 
@@ -26,13 +26,29 @@ pnpm start
 On the first run follow the T3 sign-in link printed by the bridge. Enter a pairing code from **Settings → Connections** (or `t3 auth pairing create`), then choose an access level:
 
 - **Read only** is enough to see the inbox and read replies.
-- **Supervised** or higher also lets you answer agent questions from the glasses.
+- **Supervised** or higher also lets you answer agent questions and send voice prompts from the glasses.
 
 The sign-in lasts 30 days, and you can revoke it from **Settings → Connections**. Credentials live in `~/.config/t3-even` (override with `T3_EVEN_HOME`).
 
 Once it's running, the bridge prints a URL and QR code. In the Even app, open Even Hub's developer QR scanner and scan it; the inbox appears on the glasses. The URL includes the bridge key, so treat it like a password.
 
 Use the HTTP QR only on a trusted network. The QR flow still works on its own. Widget preview uses a separate, keyless URL. Notifications require an installed build.
+
+## Voice prompts
+
+The glasses record with the G2 microphones and the bridge turns the audio into text. Voice stays off until you point the bridge at a speech-to-text service that speaks OpenAI's `/audio/transcriptions` API. That can be OpenAI itself or a Whisper server you run, such as [Speaches](https://github.com/speaches-ai/speaches).
+
+```sh
+export T3_EVEN_STT_URL=https://api.openai.com/v1   # or http://127.0.0.1:8000/v1
+export T3_EVEN_STT_KEY=sk-...                       # if the service needs one
+export T3_EVEN_STT_MODEL=whisper-1                  # optional; the default
+export T3_EVEN_STT_LANGUAGE=en                      # optional hint
+pnpm start
+```
+
+Docker Compose passes the same variables through. The bridge prints where voice audio goes at startup. Recordings stay in memory, last at most 60 seconds, and are sent once to that service. Nothing is stored.
+
+With voice on, tap an open thread to reply, tap a question that needs a typed answer to answer it, or pick **+ New thread by voice** in a project. Speak, tap when done, then check the transcript and choose **Send**, **Speak again** or **Cancel**. Nothing reaches T3 until you choose **Send**. A reply to a running thread steers it, as typing in T3 does. New threads use the project's default model and modes.
 
 ## Dashboard and alerts
 
@@ -187,22 +203,29 @@ Pass the ID explicitly because the source manifest contains a placeholder. Publi
 
 ## Controls
 
-| Where    | Tap                         | Swipe                 | Double tap   |
-| -------- | --------------------------- | --------------------- | ------------ |
-| Inbox    | Open thread                 | Move selection        | Exit the app |
-| Thread   | Answer question / next page | Next or previous page | Back         |
-| Question | Pick option                 | Move selection        | Back         |
+| Where     | Tap                                         | Swipe                 | Double tap   |
+| --------- | ------------------------------------------- | --------------------- | ------------ |
+| Inbox     | Open thread, or the projects row at the end | Move selection        | Exit the app |
+| Projects  | Open project                                | Move selection        | Back         |
+| Project   | Open thread / new thread by voice           | Move selection        | Back         |
+| Thread    | Answer question / reply by voice\*          | Next or previous page | Back         |
+| Question  | Pick option / answer by voice\*             | Move selection        | Back         |
+| Listening | Stop and transcribe                         |                       | Cancel       |
+| Confirm   | Send, speak again or cancel                 | Move selection        | Back         |
+
+\* Without voice prompts, tapping a thread turns the page and typed answers stay in T3.
 
 | Thread                                                         | Question                                            | Long reply                                       |
 | -------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------ |
 | ![A thread with the agent's question flagged](docs/thread.png) | ![Answering an agent's question](docs/question.png) | ![A long reply split into pages](docs/reply.png) |
 
-Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed or stopped, `●` finished, `◐` working. The inbox shows unsettled, unsnoozed top-level threads across all projects; settling a thread in T3 removes it.
+Inbox markers: `◆` question for you, `▲` waiting for approval, `×` failed or stopped, `●` finished, `◐` working, `·` idle (projects only). The inbox shows unsettled, unsnoozed top-level threads across all projects; settling a thread in T3 removes it. A project lists its 19 most recent top-level threads, settled or not.
 
 ## Limits
 
 - **Tool approvals happen in T3.** T3's MCP API deliberately cannot approve permission requests, so the glasses only flag them with `▲`.
-- Questions that need a typed answer must be answered in T3. For multi-select questions the glasses send the one option you pick.
+- Questions that need a typed answer must be answered in T3 unless voice prompts are on. For multi-select questions the glasses send the one option you pick.
+- Voice uses the glasses microphones, so it needs the Even app with the glasses connected, not the browser preview.
 - The interactive list has 20 slots. Widget counts cover all inbox pages. Stopped threads share the failed count, but only actual failures generate failure alerts. T3 exposes question IDs but hides approval IDs. Approval alerts rely on observed waiting transitions or a new run, so consecutive approvals within a single polling gap can look like one.
 
 ## Options

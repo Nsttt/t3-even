@@ -1,12 +1,13 @@
-import type { Attention, InboxEntry } from "./model.ts";
+import type { ThreadEntry, ThreadState } from "./model.ts";
 
 // The G2 firmware font silently drops glyphs it lacks (no "…", "•" or "✓"), so stick to ones it has.
-export const GLYPH: Record<Attention, string> = {
+export const GLYPH: Record<ThreadState, string> = {
   question: "◆",
   approval: "▲",
   failed: "×",
   done: "●",
   running: "◐",
+  idle: "·",
 };
 
 export const LIST_ITEM_MAX = 64;
@@ -82,7 +83,7 @@ function wrap(line: string, width: number): string[] {
   return rows;
 }
 
-export function inboxLabel(entry: InboxEntry): string {
+export function inboxLabel(entry: ThreadEntry): string {
   const suffix = entry.projectTitle ? ` · ${entry.projectTitle}` : "";
   const prefix = `${GLYPH[entry.attention]} `;
   const titleBudget = LIST_ITEM_MAX - prefix.length - Math.min(suffix.length, 20);

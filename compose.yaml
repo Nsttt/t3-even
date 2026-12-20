@@ -4,6 +4,11 @@ services:
     restart: unless-stopped
     environment:
       T3_URL: ${T3_URL:?Set T3_URL to the T3 server origin reachable from the container and browser}
+      # Optional voice prompts through an OpenAI-compatible speech-to-text API.
+      T3_EVEN_STT_URL: ${T3_EVEN_STT_URL:-}
+      T3_EVEN_STT_KEY: ${T3_EVEN_STT_KEY:-}
+      T3_EVEN_STT_MODEL: ${T3_EVEN_STT_MODEL:-}
+      T3_EVEN_STT_LANGUAGE: ${T3_EVEN_STT_LANGUAGE:-}
     ports:
       - "127.0.0.1:7374:7374"
     volumes:
