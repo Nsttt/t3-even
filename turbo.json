@@ -16,7 +16,7 @@
     "@t3-even/even#build": {
       "dependsOn": ["@t3-even/shared#typecheck"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "env": ["T3_EVEN_ORIGIN", "T3_EVEN_PATH", "T3_EVEN_PACKAGE_ID"],
+      "env": ["T3_EVEN_ORIGIN", "T3_EVEN_PATH", "T3_EVEN_PACKAGE_ID", "T3_EVEN_TEXT_MENUS", "T3_EVEN_VOICE"],
       "outputs": ["dist/**", "app.generated.json"]
     },
     "test": {

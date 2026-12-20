@@ -46,6 +46,15 @@ export async function readThreadView(t3: T3Client, inbox: Inbox, threadId: strin
   const entry = inbox.entry(threadId);
   if (!entry) throw new Error("Thread unavailable");
   const itemCount = inbox.thread(threadId)!.itemCount;
+  const messages = await readMessages(t3, target, itemCount);
+  return { entry, ...messages, question: await readQuestion(t3, inbox, threadId) };
+}
+
+export async function readMessages(
+  t3: T3Client,
+  target: { threadId: string; environmentId?: string },
+  itemCount: number,
+) {
   let reply: string | null = null;
   let prompt: string | null = null;
   for (const window of WINDOWS) {
@@ -61,7 +70,7 @@ export async function readThreadView(t3: T3Client, inbox: Inbox, threadId: strin
     prompt = lastText(read.items, "user_message");
     if (reply || afterPosition === -1) break;
   }
-  return { entry, prompt, reply, question: await readQuestion(t3, inbox, threadId) };
+  return { prompt, reply };
 }
 
 async function readQuestion(t3: T3Client, inbox: Inbox, threadId: string): Promise<PendingQuestion | null> {
@@ -82,5 +91,6 @@ export async function answerQuestion(
   answers: Answers,
 ): Promise<void> {
   await pendingRequest(t3, "respond", { ...inbox.target(threadId), requestId, answers });
+  inbox.answered(threadId, requestId);
   void inbox.poll();
 }

@@ -26,6 +26,7 @@ it("packages a clean store build after an isolated private build", { timeout: 60
         T3_EVEN_ORIGIN: origin,
         T3_EVEN_PACKAGE_ID: id,
         T3_EVEN_PATH: path,
+        T3_EVEN_VOICE: mode === "private" ? "1" : "0",
       },
       stdio: "pipe",
     });
@@ -50,6 +51,7 @@ it("packages a clean store build after an isolated private build", { timeout: 60
 
     pack("private", "https://private.test", "org.example.private", "/inbox");
     expect(readdirSync(join(home, "private"))).toEqual(["t3-even.ehpk"]);
+    expect(json("app.generated.json").permissions).toContainEqual(expect.objectContaining({ name: "g2-microphone" }));
     const widget = "dist/widget/manifest.json";
     expect(json(widget).notify.endpoint).toBe("https://private.test/inbox/api/notifications");
 

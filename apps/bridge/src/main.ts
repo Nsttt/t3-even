@@ -11,6 +11,7 @@ import { Inbox } from "./inbox.ts";
 import { digest, Notifications, type NotificationState } from "./notifications.ts";
 import { glassesKey, readJson, stateDir, writeJson } from "./store.ts";
 import { T3Client } from "./t3.ts";
+import { Voice } from "./voice.ts";
 
 const { values } = parseArgs({
   options: {
@@ -111,7 +112,11 @@ if (values["sign-in"]) {
 const key = glassesKey();
 const notifyUser = gateway ? undefined : process.env.T3_EVEN_NOTIFY_USER;
 const queueFile = `notifications-${digest(JSON.stringify([origin, key, gateway ? "gateway" : notifyUser]))}.json`;
-const notifications = new Notifications(readJson<NotificationState>(queueFile), (state) => writeJson(queueFile, state));
+const notifications = new Notifications(
+  readJson<NotificationState>(queueFile),
+  (state) => writeJson(queueFile, state),
+  { completions: process.env.T3_EVEN_NOTIFY_COMPLETIONS === "1" },
+);
 let lastCoverage = "";
 const inbox = new Inbox(t3, Math.max(2, Number(values.interval)) * 1000, (source) => {
   const coverage = `T3 environments synced: ${source.online.size}, unavailable: ${source.offline.size}`;
@@ -127,6 +132,8 @@ const { server, use } = createBridgeServer({
   notifications,
   device: gateway ? new Device() : undefined,
   allowPreview: values["allow-preview"],
+  voice: gateway && process.env.T3_EVEN_VOICE === "1" ? new Voice() : undefined,
+  allowHistory: process.env.T3_EVEN_HISTORY === "1",
   tls: certDir
     ? {
         cert: readFileSync(join(certDir, "bridge.crt")),

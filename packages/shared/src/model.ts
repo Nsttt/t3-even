@@ -11,7 +11,23 @@ export interface InboxEntry {
   readonly updatedAt: string;
 }
 
+export interface SessionPage {
+  readonly unavailable?: readonly string[];
+  readonly entries: readonly InboxEntry[];
+  readonly nextCursor: number | null;
+}
+
+/** Only present on the enrolled interactive inbox while the alert is still actionable. */
+export interface LaunchTarget {
+  readonly id: string;
+  readonly threadId: string;
+  readonly requestId?: string;
+}
+
 export interface InboxSnapshot {
+  readonly launch?: LaunchTarget;
+  readonly canVoice?: boolean;
+  readonly canBrowse?: boolean;
   readonly unavailable?: readonly string[];
   readonly entries: ReadonlyArray<InboxEntry>;
   /** Set while the bridge cannot reach T3; the last good entries are kept. */

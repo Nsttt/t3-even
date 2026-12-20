@@ -6,6 +6,7 @@ import { createBridgeServer } from "./http.ts";
 import { Inbox, type ListedThread } from "./inbox.ts";
 import { Notifications, type NotificationState } from "./notifications.ts";
 import type { T3Client } from "./t3.ts";
+import { Voice } from "./voice.ts";
 import { widgetData } from "./widget.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -20,7 +21,7 @@ function thread(threadId: string, status = "waiting", age = 0): ListedThread {
   };
 }
 
-function fixture() {
+function fixture(completions = false) {
   let saved: NotificationState | undefined;
   let down = false;
   const threads: ListedThread[] = [];
@@ -28,21 +29,27 @@ function fixture() {
   const t3 = {
     features: async () => ({ links: false, allProjects: false, pendingRequest: false }),
     origin: "http://localhost",
-    call: async (name: string, args: { threadId: string; cursor: number }) => {
+    call: async (name: string, args: { threadId: string; cursor: number; limit: number }) => {
       if (down) throw new Error("offline");
+      if (name === "t3_queue") return { items: [], nextCursor: null };
       if (name === "t3_project_list") return { projects: [{ id: "p", title: "Project" }], nextCursor: null };
       if (name === "t3_thread_list") {
-        const end = args.cursor + 50;
+        const end = args.cursor + args.limit;
         return { threads: threads.slice(args.cursor, end), nextCursor: end < threads.length ? end : null };
       }
+      if (name === "t3_thread_read") return { items: [{ type: "assistant_message", text: "old reply" }] };
       if (name === "t3_pending_request_list") return { requestIds: questions.get(args.threadId) ?? [] };
       throw new Error("Unexpected call: " + name);
     },
   } as unknown as T3Client;
   const restart = () => {
-    const notifications = new Notifications(saved, (state) => {
-      saved = structuredClone(state);
-    });
+    const notifications = new Notifications(
+      saved,
+      (state) => {
+        saved = structuredClone(state);
+      },
+      { completions },
+    );
     const inbox = new Inbox(t3, 5000, (source) => notifications.sync(source));
     return { notifications, inbox, t3 };
   };
@@ -58,12 +65,14 @@ function fixture() {
   };
 }
 
-async function start(device?: Device, allowPreview = false) {
+async function start(device?: Device, allowPreview = false, allowHistory = false, voice?: Voice) {
   const mock = fixture();
   const { server } = createBridgeServer({
     ...mock,
     device,
     allowPreview,
+    allowHistory,
+    voice,
     key: "qr-key",
     staticDir: "../even/public",
     notifyUser: "test@example.test",
@@ -358,4 +367,206 @@ it("only exposes allowlisted unpersonalized files on the optional preview route"
   expect(await response.text()).not.toContain("channel=");
   expect((await fetch(url + "widget/private.json")).status).toBe(404);
   expect((await fetch(url + "widget/manifest.json", { method: "POST" })).status).toBe(404);
+});
+
+it("allows only an enrolled interactive phone to list and read pages of local session history", async () => {
+  await using bridge = await start(localDevice(), false, true);
+  const { base, threads, interactive, binding } = bridge;
+  const headers = { authorization: "Bearer " + interactive };
+  threads.push(...Array.from({ length: 14 }, (_, i) => thread("old-" + i, "completed")));
+  expect((await fetch(base + "/sessions", { headers: { authorization: "Bearer " + binding } })).status).toBe(401);
+  expect((await fetch(base + "/sessions?cursor=-2", { headers })).status).toBe(400);
+  const first = (await (await fetch(base + "/sessions?cursor=0", { headers })).json()) as {
+    entries: unknown[];
+    nextCursor: number;
+  };
+  expect(first.entries).toHaveLength(12);
+  expect(first.nextCursor).toBe(12);
+  expect((await fetch(base + "/sessions/old-13", { headers })).status).toBe(404);
+  const second = (await (await fetch(base + "/sessions?cursor=12", { headers })).json()) as {
+    entries: unknown[];
+    nextCursor: number | null;
+  };
+  expect(second.entries).toHaveLength(2);
+  expect(second.nextCursor).toBeNull();
+  const read = await fetch(base + "/sessions/old-13", { headers });
+  expect(await read.json()).toMatchObject({ reply: "old reply", question: null });
+  expect((await fetch(base + "/threads/old-13/answer", { method: "POST", headers })).status).toBe(404);
+  expect(bridge.inbox.snapshot.entries).toHaveLength(0);
+  await using disabled = await start(localDevice());
+  expect(
+    (await fetch(disabled.base + "/sessions", { headers: { authorization: "Bearer " + disabled.interactive } })).status,
+  ).toBe(404);
+  await using demo = await start(undefined, false, true);
+  expect((await fetch(demo.base + "/sessions?k=qr-key")).status).toBe(404);
+});
+
+describe("notification launch hints", () => {
+  it("starts the window on first handoff, survives ACK and restart, and never extends it on retry", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { notifications, inbox, questions, threads, restart, saved } = fixture();
+    notifications.bind("phone");
+    await inbox.poll();
+    questions.set("privateThread", ["privateQuestion"]);
+    threads.push(thread("privateThread"));
+    await inbox.poll();
+    expect(notifications.launch(inbox)).toBeUndefined();
+    clock.mockReturnValue(1_120_000);
+    const first = notifications.poll("phone", [], true);
+    const target = { id: first.id, threadId: "privateThread", requestId: "privateQuestion" };
+    expect(notifications.launch(inbox)).toEqual(target);
+    expect(JSON.stringify(saved())).not.toMatch(/privateThread|privateQuestion|Private /);
+    clock.mockReturnValue(1_419_999);
+    expect(notifications.poll("phone", [], true)).toEqual(first);
+    notifications.poll("phone", [first.id!], true);
+    const next = restart();
+    await next.inbox.poll();
+    expect(next.notifications.launch(next.inbox)).toEqual(target);
+    clock.mockReturnValue(1_420_000);
+    expect(next.notifications.launch(next.inbox)).toBeUndefined();
+  });
+
+  it("does not substitute another question, and forgets a launch on rebind", async () => {
+    const { notifications, inbox, threads, questions } = fixture();
+    notifications.bind("p");
+    await inbox.poll();
+    questions.set("chat", ["q1"]);
+    threads.push(thread("chat"));
+    await inbox.poll();
+    notifications.poll("p", [], true);
+    inbox.answered("chat", "q1");
+    expect(notifications.launch(inbox)).toBeUndefined();
+    questions.set("chat", ["q2"]);
+    await inbox.poll();
+    expect(notifications.launch(inbox)).toBeUndefined();
+    notifications.poll("p", [], true);
+    expect(notifications.launch(inbox)?.requestId).toBe("q2");
+    notifications.bind("other");
+    expect(notifications.launch(inbox)).toBeUndefined();
+  });
+
+  it("only offers the last alert on the enrolled inbox, never on the widget or after pairing again", async () => {
+    const device = localDevice();
+    await using bridge = await start(device);
+    const { inbox, post, binding, base, interactive, threads } = bridge;
+    const read = async (key: string) =>
+      (await fetch(base + "/inbox", { headers: { authorization: "Bearer " + key } })).json();
+    await post("/widget", { binding });
+    await inbox.poll();
+    threads.push(thread("oops", "failed"), thread("review"));
+    await inbox.poll();
+    const path = "/notifications?channel=" + device.channel();
+    const { notification } = (await (await post(path, { receivedIds: [] })).json()) as { notification: { id: string } };
+    expect(await read(interactive)).toMatchObject({ launch: { id: notification.id, threadId: "review" } });
+    await post(path, { receivedIds: [notification.id] });
+    expect(await read(interactive)).toMatchObject({ launch: { threadId: "oops" } });
+    expect(await (await post("/widget", { binding })).json()).not.toHaveProperty("launch");
+    const response = await fetch(base + "/pair", {
+      method: "POST",
+      headers: { authorization: "Bearer " + device.enroll() },
+    });
+    const next = (await response.json()) as { interactive: string };
+    expect(await read(next.interactive)).not.toHaveProperty("launch");
+  });
+});
+
+it("accepts bounded voice uploads only for an interactive device and its visible threads", async () => {
+  const recognize = vi.fn(async () => ({ text: "Hello", engine: "Whisper" as const }));
+  await using bridge = await start(localDevice(), false, true, new Voice(recognize));
+  const { base, threads, inbox, interactive, binding } = bridge;
+  threads.push(thread("x", "running"), thread("y", "completed"));
+  await inbox.poll();
+  const headers = { authorization: "Bearer " + interactive };
+  const post = (path: string, body: BodyInit, token = interactive) =>
+    fetch(base + path, {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/octet-stream" },
+      body,
+    });
+  const pcm = new Uint8Array(32000);
+  const url = "/threads/x/voice/transcribe";
+  const queue = base + "/threads/x/voice/queue";
+  expect((await fetch(queue, { headers: { authorization: "Bearer " + binding } })).status).toBe(401);
+  expect((await fetch(queue + "?cursor=-1", { headers })).status).toBe(400);
+  expect(await (await fetch(queue, { headers })).json()).toEqual({ queued: null });
+  expect((await fetch(base + "/threads/x/voice/replace", { headers })).status).toBe(404);
+  expect((await post("/threads/x/voice/replace", JSON.stringify({ id: "forged", draftId: "forged" }))).status).toBe(
+    409,
+  );
+  expect(await (await fetch(base + "/inbox", { headers })).json()).toMatchObject({ canVoice: true });
+  expect((await post(url, pcm, binding)).status).toBe(401);
+  expect((await post(url, new Uint8Array(6401))).status).toBe(400);
+  expect((await post(url, new Uint8Array(1920002))).status).toBe(413);
+  expect((await post("/threads/no/voice/transcribe", pcm)).status).toBe(404);
+  expect((await post("/sessions/x/voice/transcribe", pcm)).status).toBe(404);
+  expect(recognize).not.toHaveBeenCalled();
+  const { id } = (await (await post(url, pcm)).json()) as { id: string };
+  expect(id).toBeTruthy();
+  const body = JSON.stringify({ id });
+  expect((await post("/threads/y/voice/send", body)).status).toBe(409);
+  expect((await post("/threads/x/voice/cancel", body)).status).toBe(200);
+  expect((await post("/threads/x/voice/send", body)).status).toBe(409);
+  await fetch(base + "/sessions", { headers });
+  expect((await post("/sessions/x/voice/transcribe", pcm)).status).toBe(200);
+});
+
+it("keeps successful runs quiet by default", async () => {
+  const { inbox, notifications, threads } = fixture();
+  notifications.bind("phone");
+  threads.push(thread("job", "running"));
+  await inbox.poll();
+  threads[0] = thread("job", "completed");
+  await inbox.poll();
+  expect(notifications.poll("phone", [], true)).toEqual({ available: false });
+});
+
+it("retains separate completions across new runs and restart, without reopening a stale run", async () => {
+  const { inbox, notifications, threads, restart, saved } = fixture(true);
+  notifications.bind("phone");
+  const job = (status: string, latestRunId: string) => ({ ...thread("private-thread", status), latestRunId });
+  threads.push(job("running", "run-a"));
+  await inbox.poll();
+  threads[0] = job("completed", "run-a");
+  await inbox.poll();
+  threads[0] = job("running", "run-b");
+  await inbox.poll();
+  threads[0] = job("completed", "run-b");
+  await inbox.poll();
+  expect(saved()?.pending).toHaveLength(2);
+  expect(JSON.stringify(saved())).not.toMatch(/private-thread|run-a|run-b/);
+  const next = restart();
+  await next.inbox.poll();
+  const first = next.notifications.poll("phone", [], true);
+  expect(first.available).toBe(true);
+  expect(next.notifications.launch(next.inbox)).toBeUndefined();
+  const second = next.notifications.poll("phone", [first.id!], true);
+  expect(second.available).toBe(true);
+  expect(next.notifications.launch(next.inbox)?.threadId).toBe("private-thread");
+  expect(next.notifications.poll("phone", [second.id!], true).available).toBe(false);
+});
+
+it("detects fast runs without notifying on edits or newly visible history, and lets questions through first", async () => {
+  const { inbox, notifications, threads, questions, saved } = fixture(true);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(2000000);
+  notifications.bind("phone");
+  threads.push({ ...thread("chat", "completed"), latestRunId: "one" });
+  await inbox.poll();
+  clock.mockReturnValue(2005000);
+  threads[0] = { ...thread("chat", "completed"), latestRunId: "one", title: "Rename" };
+  threads.push({ ...thread("history", "completed"), createdAt: new Date(1000).toISOString() });
+  await inbox.poll();
+  expect(saved()?.pending).toHaveLength(0);
+  clock.mockReturnValue(2010000);
+  threads[0] = { ...thread("chat", "completed"), latestRunId: "two" };
+  threads.push({ ...thread("fast", "completed"), createdAt: new Date(2006000).toISOString() });
+  await inbox.poll();
+  expect(saved()?.pending).toHaveLength(2);
+  threads.push(thread("ask"));
+  questions.set("ask", ["request"]);
+  await inbox.poll();
+  const question = notifications.poll("phone", [], true);
+  expect(question.description).toMatch(/question/);
+  const result = notifications.poll("phone", [question.id!], true);
+  expect(result.description).toContain("finished");
+  expect(notifications.poll("other", [], true).available).toBe(false);
 });

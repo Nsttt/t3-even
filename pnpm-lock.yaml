@@ -203,6 +203,9 @@ importers:
       '@evenrealities/even_hub_sdk':
         specifier: 0.0.16
         version: 0.0.16
+      '@evenrealities/pretext':
+        specifier: 0.1.4
+        version: 0.1.4
       '@t3-even/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -255,6 +258,9 @@ packages:
   '@evenrealities/evenhub-simulator@0.9.5':
     resolution: {integrity: sha512-pGqNoog8BI9qatQQOwqgaz+jWHvktjIcrCIHkWNrwGpN8oCZIkz9oIFdtstpk6CG/QiO3NhFuaVpInBYb3KhfQ==}
     hasBin: true
+
+  '@evenrealities/pretext@0.1.4':
+    resolution: {integrity: sha512-gSZk/uxIhZW3geOM5bP1IS0s1sg7cA7KLLpBDgH9T1+ZNHMIFTMcgQN1qw4+/Xi/rcxsDsWZ7UZndIS/s4fRcA==}
 
   '@evenrealities/sim-darwin-arm64@0.9.5':
     resolution: {integrity: sha512-BDEFOrECb/jyocMuw5LbVew/KgBElgtLAQgNngcvOf6/Rx6GLadeLDj3LMKLbbhIYHLmM5cx1HX8AgSjon3kvg==}
@@ -1229,6 +1235,8 @@ snapshots:
       '@evenrealities/sim-linux-x64': 0.9.5
       '@evenrealities/sim-win32-arm64': 0.9.5
       '@evenrealities/sim-win32-x64': 0.9.5
+
+  '@evenrealities/pretext@0.1.4': {}
 
   '@evenrealities/sim-darwin-arm64@0.9.5':
     optional: true
