@@ -3,10 +3,15 @@ import { readFileSync } from "node:fs";
 
 const mock = vi.hoisted(() => ({
   onEvenHubEvent: vi.fn(),
+  createStartUpPageContainer: vi.fn(async () => 0),
+  textContainerUpgrade: vi.fn(async () => true),
   getLocalStorage: vi.fn(async () => ""),
   setLocalStorage: vi.fn(async () => true),
 }));
-vi.mock("@evenrealities/even_hub_sdk", () => ({ waitForEvenAppBridge: async () => mock }));
+vi.mock("@evenrealities/even_hub_sdk", async (load) => ({
+  ...(await load<typeof import("@evenrealities/even_hub_sdk")>()),
+  waitForEvenAppBridge: async () => mock,
+}));
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,6 +19,7 @@ afterEach(() => {
 });
 
 it("keeps the edited dashboard and uppercase code visible when the connection fails", async () => {
+  await import("@evenrealities/even_hub_sdk");
   const page = readFileSync("index.html", "utf8");
   expect(page).toMatch(/<input\s+id="endpoint"\s+type="url"/);
   expect(page).toMatch(/<input\s+id="key"\s+type="text"/);
@@ -24,7 +30,7 @@ it("keeps the edited dashboard and uppercase code visible when the connection fa
   }
   vi.useFakeTimers();
   vi.stubGlobal("document", { querySelector: field, addEventListener: vi.fn() });
-  vi.stubGlobal("window", { addEventListener: vi.fn() });
+  vi.stubGlobal("window", { flutter_inappwebview: { callHandler: vi.fn() }, addEventListener: vi.fn() });
   vi.stubGlobal("location", { search: "" });
   const request = vi.fn(async () => new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", request);

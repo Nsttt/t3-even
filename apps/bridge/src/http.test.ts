@@ -3,8 +3,9 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import type { InboxSnapshot, ThreadView } from "@t3-even/shared/model";
 import { createBridgeServer } from "./http.ts";
+import { answerQuestion, readThreadView } from "./threads.ts";
 import { Inbox } from "./inbox.ts";
-import type { T3Client } from "./t3.ts";
+import { ToolError, type T3Client } from "./t3.ts";
 
 const threads = [
   { threadId: "done", title: "Done thing", status: "completed", updatedAt: "2026-10-26T10:00:00Z", itemCount: 500 },
@@ -12,16 +13,22 @@ const threads = [
   { threadId: "new", title: "Never run", status: "idle", updatedAt: "2026-10-26T11:00:00Z", itemCount: 0 },
 ];
 
-function fakeT3() {
+function fakeT3(denied = false, nextQuestion = false) {
+  let answered = false;
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const replies: Record<string, (args: Record<string, unknown>) => unknown> = {
     t3_project_list: () => ({ projects: [{ id: "p1", title: "t3code" }], nextCursor: null }),
     t3_thread_list: () => ({ threads }),
-    t3_pending_request_list: (args) => ({ requestIds: args.threadId === "ask" ? ["r1"] : [] }),
-    t3_pending_request_read: () => ({
-      requestId: "r1",
-      questions: [{ id: "q", header: "Pick", question: "Which?", options: [{ label: "A" }] }],
+    t3_pending_request_list: (args) => ({
+      requestIds: args.threadId === "ask" ? (nextQuestion && answered ? ["r1", "r2"] : ["r1"]) : [],
     }),
+    t3_pending_request_read: (args) => {
+      if (answered && args.requestId === "r1") throw new ToolError("Request no longer pending");
+      return {
+        requestId: args.requestId,
+        questions: [{ id: "q", header: "Pick", question: "Which?", options: [{ label: "A" }] }],
+      };
+    },
     t3_thread_read: (args) => ({
       thread: { threadId: args.threadId, title: "x", status: "completed", itemCount: 500, updatedAt: "" },
       // The reply sits outside the first look-back window, so the bridge must widen it.
@@ -33,7 +40,14 @@ function fakeT3() {
               { type: "assistant_message", text: "Fixed it.", textTruncated: true },
             ],
     }),
-    t3_pending_request_respond: () => ({}),
+    t3_pending_request_respond: () => {
+      if (denied)
+        throw new ToolError(
+          't3_pending_request: {"code":"runtime_mode_escalation_denied","message":"private details"}',
+        );
+      answered = true;
+      return {};
+    },
   };
   const client = {
     features: async () => ({ links: false, allProjects: false, pendingRequest: false }),
@@ -45,8 +59,8 @@ function fakeT3() {
   return { t3: client as unknown as T3Client, calls };
 }
 
-async function start() {
-  const { t3, calls } = fakeT3();
+async function start(denied = false) {
+  const { t3, calls } = fakeT3(denied);
   const inbox = new Inbox(t3, 60_000);
   await inbox.poll();
   const { server } = createBridgeServer({ t3, inbox, key: "secret", staticDir: "/nonexistent" });
@@ -102,6 +116,45 @@ describe("bridge HTTP API", () => {
       requestId: "r1",
       answers: { q: "A" },
     });
+  });
+
+  it("opens the thread immediately after answering even if T3 still lists the resolved question", async () => {
+    await using bridge = await start();
+    const submit = () =>
+      fetch(bridge.base + "/api/threads/ask/answer", {
+        method: "POST",
+        headers: { authorization: "Bearer secret", "content-type": "application/json" },
+        body: JSON.stringify({ requestId: "r1", answers: { q: "A" } }),
+      });
+    expect((await submit()).status).toBe(200);
+    const response = await bridge.get("/api/threads/ask");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ question: null, reply: "Fixed it...." });
+    expect((await submit()).status).toBe(409);
+    expect(bridge.calls.filter((c) => c.name === "t3_pending_request_respond")).toHaveLength(1);
+    expect(bridge.calls.some((c) => c.name === "t3_pending_request_read")).toBe(false);
+  });
+
+  it("keeps the next question visible when T3 repeats the previous request ID and timestamp", async () => {
+    const { t3 } = fakeT3(false, true);
+    const inbox = new Inbox(t3, 60_000);
+    await inbox.poll();
+    await answerQuestion(t3, inbox, "ask", "r1", { q: "A" });
+    await inbox.poll();
+    expect(inbox.requestIds("ask")).toEqual(["r2"]);
+    expect((await readThreadView(t3, inbox, "ask")).question?.requestId).toBe("r2");
+  });
+
+  it("reports a T3 runtime permission refusal without leaking details or replaying the answer", async () => {
+    await using bridge = await start(true);
+    const response = await fetch(`${bridge.base}/api/threads/ask/answer`, {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "r1", answers: { q: "A" } }),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "T3 access level too low for this thread." });
+    expect(bridge.calls.filter((c) => c.name === "t3_pending_request_respond")).toHaveLength(1);
   });
 
   it("only forwards answers for a listed pending question on that thread", async () => {

@@ -16,6 +16,7 @@ const api = url.origin + prefix;
 const bindingKey = "t3even.binding." + createHash("sha256").update(api).digest("hex").slice(0, 16);
 export default defineConfig(({ mode }) => {
   const store = mode === "store";
+  const voice = process.env.T3_EVEN_VOICE === "1";
   function manifest() {
     const widget = JSON.parse(readFileSync(join(root, "public/widget/manifest.json"), "utf8"));
     widget.config.binding.source.localStorage = bindingKey;
@@ -30,12 +31,21 @@ export default defineConfig(({ mode }) => {
     base: "./",
     define: {
       __STORE_BUILD__: store,
+      __VOICE_ENABLED__: voice || mode === "test",
+      __TEXT_MENUS__: process.env.T3_EVEN_TEXT_MENUS === "1",
       __BRIDGE_ORIGIN__: JSON.stringify(url.origin === placeholder ? "" : api),
       __BINDING_KEY__: JSON.stringify(bindingKey),
     },
     plugins: [
       {
         name: "even-package",
+        transform(code, id) {
+          // SDK 0.0.16 logs every event, including raw microphone samples.
+          // Silence its debug output without changing the WebView's global console.
+          if (id.replaceAll("\\", "/").endsWith("/@evenrealities/even_hub_sdk/dist/index.js")) {
+            return "const console = {...globalThis.console, log(){}, info(){}, debug(){}};\n" + code;
+          }
+        },
         configureServer(server) {
           server.middlewares.use("/widget/manifest.json", (_request, response) => {
             response
@@ -46,6 +56,11 @@ export default defineConfig(({ mode }) => {
         writeBundle() {
           writeFileSync(join(root, "dist/widget/manifest.json"), manifest());
           const app = JSON.parse(readFileSync(join(root, "app.json"), "utf8"));
+          if (voice)
+            app.permissions.push({
+              name: "g2-microphone",
+              desc: "Record a voice message on tap and transcribe it on your paired bridge with local Whisper.",
+            });
           app.package_id = process.env.T3_EVEN_PACKAGE_ID ?? app.package_id;
           app.permissions.find((p: { name: string }) => p.name === "network").whitelist = [url.origin];
           writeFileSync(join(root, "app.generated.json"), JSON.stringify(app, null, 2));

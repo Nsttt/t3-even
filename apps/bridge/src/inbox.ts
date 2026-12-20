@@ -10,6 +10,7 @@ export interface ListedThread {
   readonly waitingForInput?: boolean;
   readonly status: string;
   readonly updatedAt: string;
+  readonly createdAt?: string;
   readonly itemCount: number;
   readonly latestRunId?: string | null;
   readonly pendingRequestCount?: number;
@@ -54,7 +55,11 @@ export function sortInbox(entries: ReadonlyArray<InboxEntry>, limit = INBOX_LIMI
     .slice(0, limit);
 }
 
-interface Source {
+export function machineName(label: string) {
+  return label.replace(/\s+/g, " ").slice(0, 14);
+}
+
+export interface Source {
   environmentId?: string;
   label?: string;
   status?: string;
@@ -67,7 +72,7 @@ interface ThreadInfo extends ListedThread {
 
 // Only opaque, URL-safe handles leave the bridge for linked machines. The
 // native thread id alone is ambiguous when two machines have the same id.
-function handle(source: Source, threadId: string): string {
+export function handle(source: Source, threadId: string): string {
   if (!source.environmentId && /^[a-zA-Z0-9:_-]{1,200}$/.test(threadId) && !threadId.startsWith("peer_"))
     return threadId;
   return (
@@ -85,6 +90,7 @@ export class Inbox {
   #localLabel?: string;
   #links: Source[] = [];
   #threads = new Map<string, ThreadInfo>();
+  #answered = new Map<string, Set<string>>();
   online = new Set<string>();
   offline = new Set<string>();
   #listeners = new Set<(snapshot: InboxSnapshot) => void>();
@@ -128,8 +134,16 @@ export class Inbox {
     return this.snapshot.entries.find((entry) => entry.threadId === threadId);
   }
 
+  answered(threadId: string, requestId: string) {
+    // A poll already in flight can still publish the pre-answer IDs.
+    const resolved = this.#answered.get(threadId) ?? new Set<string>();
+    resolved.add(requestId);
+    this.#answered.set(threadId, resolved);
+  }
+
   requestIds(threadId: string): string[] {
-    return this.#threads.get(threadId)?.requestIds ?? [];
+    const answered = this.#answered.get(threadId);
+    return (this.#threads.get(threadId)?.requestIds ?? []).filter((id) => !answered?.has(id));
   }
 
   poll(): Promise<void> {
@@ -147,7 +161,7 @@ export class Inbox {
       : { threadId: thread.threadId };
   }
 
-  async #sources(): Promise<Source[]> {
+  async sources(): Promise<Source[]> {
     const { links } = await this.#t3.features();
     if (!links) return [{}];
     if (!this.#localLabel) {
@@ -177,7 +191,7 @@ export class Inbox {
 
   async #poll(): Promise<void> {
     try {
-      const sources = await this.#sources();
+      const sources = await this.sources();
       const results = await Promise.allSettled(sources.map((source) => this.#readSource(source)));
       const threads = new Map<string, ThreadInfo>();
       const entries: InboxEntry[] = [];
@@ -198,14 +212,28 @@ export class Inbox {
       }
       for (const id of this.#projects.keys()) if (!this.online.has(id)) this.#projects.delete(id);
       this.#threads = threads;
+      for (const id of this.#answered.keys()) {
+        const thread = threads.get(id);
+        if (!thread || !(thread.waitingForInput ?? thread.status === "waiting")) this.#answered.delete(id);
+      }
       if (!this.online.size) throw new Error("No T3 environment available");
       this.entries = sortInbox(entries, entries.length);
       this.syncedAt = Date.now();
-      // Existing installed plugins already display the project suffix.
+      // Put pending decisions first and keep the rest in desktop recency order.
+      // Older installed clients cannot draw a dedicated machine column.
+      const priority = (entry: InboxEntry) =>
+        entry.attention === "question" ? 0 : entry.attention === "approval" ? 1 : 2;
       const interactive = this.entries
+        .toSorted((a, b) => priority(a) - priority(b) || b.updatedAt.localeCompare(a.updatedAt))
         .slice(0, INBOX_LIMIT)
         .map((entry) =>
-          entry.machine ? { ...entry, projectTitle: entry.machine + " / " + entry.projectTitle } : entry,
+          entry.machine
+            ? {
+                ...entry,
+                title: "[" + machineName(entry.machine) + "] " + entry.title,
+                projectTitle: entry.machine + " / " + entry.projectTitle,
+              }
+            : entry,
         );
       this.#publish({ entries: interactive, error: null, ...(unavailable.length ? { unavailable } : {}) });
     } catch {
@@ -261,7 +289,9 @@ export class Inbox {
       if (waiting) {
         const cached = this.#threads.get(id);
         requestIds =
-          cached?.updatedAt === thread.updatedAt && (cached.waitingForInput ?? cached.status === "waiting")
+          !this.#answered.has(id) &&
+          cached?.updatedAt === thread.updatedAt &&
+          (cached.waitingForInput ?? cached.status === "waiting")
             ? cached.requestIds
             : (
                 await pendingRequest<{ requestIds: string[] }>(
@@ -272,8 +302,12 @@ export class Inbox {
                 )
               ).requestIds;
       }
+      const resolved = this.#answered.get(id);
+      const pending = requestIds.filter((requestId) => !resolved?.has(requestId));
       const attention = waiting
-        ? attentionFor("waiting", requestIds.length > 0)
+        ? requestIds.length && !pending.length
+          ? "running"
+          : attentionFor("waiting", pending.length > 0)
         : attentionFor(thread.status === "waiting" ? "running" : thread.status, false);
       if (!attention) continue;
       const projectTitle = titles.get(thread.projectId ?? "") ?? (thread.projectId ? "Project" : "Scratch");
