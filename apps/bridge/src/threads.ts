@@ -84,3 +84,19 @@ export async function answerQuestion(
   await pendingRequest(t3, "respond", { ...inbox.target(threadId), requestId, answers });
   void inbox.poll();
 }
+
+// A spoken prompt is short; anything longer is almost certainly a transcription runaway.
+export const MAX_PROMPT_CHARS = 4000;
+
+/** Starts an idle thread, steers a running turn or queues, exactly as typing in T3 would. */
+export async function sendPrompt(t3: T3Client, inbox: Inbox, threadId: string, message: string): Promise<void> {
+  await t3.call("t3_thread_send", { ...inbox.target(threadId), message, mode: "auto" });
+  void inbox.poll();
+}
+
+/** A new top-level thread in a browsed project, with the project's default model and modes. */
+export async function launchThread(t3: T3Client, inbox: Inbox, projectId: string, message: string): Promise<void> {
+  const title = message.length > 60 ? `${message.slice(0, 57).trimEnd()}...` : message;
+  await t3.call("t3_thread_launch", { ...inbox.projectTarget(projectId), title, generateTitle: true, message });
+  void inbox.poll();
+}

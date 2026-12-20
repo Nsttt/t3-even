@@ -1,8 +1,8 @@
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import type { InboxSnapshot, ThreadView } from "@t3-even/shared/model";
-import { createBridgeServer } from "./http.ts";
+import type { InboxSnapshot, ProjectEntry, ThreadEntry, ThreadView } from "@t3-even/shared/model";
+import { createBridgeServer, type HttpOptions } from "./http.ts";
 import { Inbox } from "./inbox.ts";
 import type { T3Client } from "./t3.ts";
 
@@ -34,6 +34,8 @@ function fakeT3() {
             ],
     }),
     t3_pending_request_respond: () => ({}),
+    t3_thread_send: () => ({ accepted: true }),
+    t3_thread_launch: () => ({ threadId: "launched" }),
   };
   const client = {
     features: async () => ({ links: false, allProjects: false, pendingRequest: false }),
@@ -45,18 +47,25 @@ function fakeT3() {
   return { t3: client as unknown as T3Client, calls };
 }
 
-async function start() {
+async function start(extra: Partial<HttpOptions> = {}) {
   const { t3, calls } = fakeT3();
   const inbox = new Inbox(t3, 60_000);
   await inbox.poll();
-  const { server } = createBridgeServer({ t3, inbox, key: "secret", staticDir: "/nonexistent" });
+  const { server } = createBridgeServer({ t3, inbox, key: "secret", staticDir: "/nonexistent", ...extra });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const get = (path: string, key = "secret") =>
     fetch(`${base}${path}`, { headers: { authorization: `Bearer ${key}` } });
+  const post = (path: string, body: unknown) =>
+    fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
   return {
     base,
     get,
+    post,
     calls,
     [Symbol.asyncDispose]: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -113,6 +122,83 @@ describe("bridge HTTP API", () => {
     });
     expect(response.status).toBe(409);
     expect(bridge.calls.some((call) => call.name === "t3_pending_request_respond")).toBe(false);
+  });
+
+  it("browses projects and lists idle threads the inbox leaves out", async () => {
+    await using bridge = await start();
+    const { projects } = (await (await bridge.get("/api/projects")).json()) as { projects: ProjectEntry[] };
+    expect(projects).toEqual([{ projectId: "p1", title: "t3code" }]);
+    const { entries } = (await (await bridge.get("/api/projects/p1/threads")).json()) as { entries: ThreadEntry[] };
+    expect(entries.map((entry) => [entry.threadId, entry.attention])).toEqual([
+      ["done", "done"],
+      ["ask", "question"],
+      ["new", "idle"],
+    ]);
+    expect(bridge.calls.findLast((call) => call.name === "t3_thread_list")?.args).toMatchObject({ projectId: "p1" });
+    // A browsed thread can be opened even though the inbox never listed it.
+    expect((await bridge.get("/api/threads/new")).status).toBe(200);
+  });
+
+  it("only launches threads in a project the phone was shown", async () => {
+    await using bridge = await start();
+    expect((await bridge.post("/api/projects/p1/threads", { message: "Add tests" })).status).toBe(404);
+    await bridge.get("/api/projects");
+    expect((await bridge.post("/api/projects/p1/threads", { message: "  " })).status).toBe(400);
+    expect((await bridge.post("/api/projects/p1/threads", { message: "Add tests" })).status).toBe(200);
+    expect(bridge.calls.find((call) => call.name === "t3_thread_launch")?.args).toEqual({
+      projectId: "p1",
+      title: "Add tests",
+      generateTitle: true,
+      message: "Add tests",
+    });
+  });
+
+  it("sends a spoken prompt to an existing thread", async () => {
+    await using bridge = await start();
+    expect((await bridge.post("/api/threads/done/prompt", { message: "x".repeat(4001) })).status).toBe(400);
+    expect((await bridge.post("/api/threads/done/prompt", { message: " Ship it " })).status).toBe(200);
+    expect(bridge.calls.find((call) => call.name === "t3_thread_send")?.args).toEqual({
+      threadId: "done",
+      message: "Ship it",
+      mode: "auto",
+    });
+  });
+
+  it("keeps voice off until the bridge has a transcriber", async () => {
+    await using bridge = await start();
+    expect(((await (await bridge.get("/api/inbox")).json()) as InboxSnapshot).voice).toBeUndefined();
+    const response = await fetch(`${bridge.base}/api/transcribe`, {
+      method: "POST",
+      headers: { authorization: "Bearer secret", "content-type": "application/octet-stream" },
+      body: new Uint8Array(32_000),
+    });
+    expect(response.status).toBe(503);
+  });
+
+  it("transcribes recorded PCM and rejects stray taps", async () => {
+    const received: number[] = [];
+    await using bridge = await start({
+      transcriber: {
+        destination: "test",
+        transcribe: async (pcm) => {
+          received.push(pcm.length);
+          return "fix the flaky test";
+        },
+      },
+    });
+    expect(((await (await bridge.get("/api/inbox")).json()) as InboxSnapshot).voice).toBe(true);
+    const upload = (bytes: number) =>
+      fetch(`${bridge.base}/api/transcribe`, {
+        method: "POST",
+        headers: { authorization: "Bearer secret", "content-type": "application/octet-stream" },
+        body: new Uint8Array(bytes),
+      });
+    expect((await upload(1000)).status).toBe(400);
+    const response = await upload(32_001);
+    expect(await response.json()).toEqual({ text: "fix the flaky test" });
+    // The odd trailing byte is dropped so every sample is whole.
+    expect(received).toEqual([32_000]);
+    expect((await upload(60 * 32_000 + 2)).status).toBe(413);
   });
 
   it("survives odd request paths instead of crashing", async () => {

@@ -1,14 +1,27 @@
 /** Why a thread is in the inbox, in the order the glasses list them. */
 export type Attention = "question" | "approval" | "failed" | "done" | "running";
+/** Browsing also shows threads that need nothing, which the inbox leaves out. */
+export type ThreadState = Attention | "idle";
 
-export interface InboxEntry {
+export interface ThreadEntry {
   readonly machine?: string;
   readonly threadId: string;
   readonly projectTitle: string;
   readonly title: string;
   readonly status: string;
-  readonly attention: Attention;
+  readonly attention: ThreadState;
   readonly updatedAt: string;
+}
+
+export interface InboxEntry extends ThreadEntry {
+  readonly attention: Attention;
+}
+
+/** A project handle is opaque, like a thread handle, so linked machines never collide. */
+export interface ProjectEntry {
+  readonly projectId: string;
+  readonly title: string;
+  readonly machine?: string;
 }
 
 export interface InboxSnapshot {
@@ -16,6 +29,8 @@ export interface InboxSnapshot {
   readonly entries: ReadonlyArray<InboxEntry>;
   /** Set while the bridge cannot reach T3; the last good entries are kept. */
   readonly error: string | null;
+  /** The bridge has a speech-to-text endpoint, so the glasses may offer voice prompts. */
+  readonly voice?: boolean;
 }
 
 export interface QuestionOption {
@@ -37,7 +52,7 @@ export interface PendingQuestion {
 }
 
 export interface ThreadView {
-  readonly entry: InboxEntry;
+  readonly entry: ThreadEntry;
   readonly prompt: string | null;
   readonly reply: string | null;
   readonly question: PendingQuestion | null;

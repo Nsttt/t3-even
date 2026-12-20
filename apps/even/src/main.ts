@@ -1,4 +1,5 @@
 import {
+  AudioInputSource,
   CreateStartUpPageContainer,
   ListContainerProperty,
   ListItemContainerProperty,
@@ -11,7 +12,7 @@ import {
   type EvenAppBridge,
   type EvenHubEvent,
 } from "@evenrealities/even_hub_sdk";
-import type { Answers, InboxSnapshot, ThreadView } from "@t3-even/shared/model";
+import type { Answers, InboxSnapshot, ProjectEntry, ThreadEntry, ThreadView } from "@t3-even/shared/model";
 import { navigate, type Effect, type Input } from "./navigation.ts";
 import { dashboardUrl, pair, pairingCode, savedPairing } from "./pairing.ts";
 import { buildPage, diffPage, type AppState, type Page } from "./screens.ts";
@@ -23,6 +24,10 @@ declare const __BINDING_KEY__: string;
 const KEY_STORAGE = "t3even.key";
 const SCROLL_COOLDOWN_MS = 300;
 const SYS_DEDUPE_MS = 600;
+// 16 kHz signed 16-bit mono, as the bridge expects. Stop at the bridge's limit rather than fail there.
+const AUDIO_BYTES_PER_SECOND = 32_000;
+const MAX_AUDIO_BYTES = 60 * AUDIO_BYTES_PER_SECOND;
+const MIN_AUDIO_BYTES = AUDIO_BYTES_PER_SECOND / 2;
 
 let state: AppState = {
   snapshot: { entries: [], error: "connecting" },
@@ -42,6 +47,9 @@ let apiOrigin = "";
 let stream: EventSource | undefined;
 let refreshTimer: number | undefined;
 let refreshing = false;
+// Frames from the glasses microphone while the listening screen is open.
+let recording: Uint8Array[] | null = null;
+let recordedBytes = 0;
 
 const statusEl = document.querySelector<HTMLElement>("#status")!;
 const previewEl = document.querySelector<HTMLElement>("#preview")!;
@@ -189,15 +197,31 @@ function onInput(input: Input): void {
 }
 
 async function run(effect: Effect): Promise<void> {
-  if (effect.kind === "exit") {
-    await glasses?.shutDownPageContainer(1);
-    return;
+  switch (effect.kind) {
+    case "exit":
+      await stopMicrophone();
+      await glasses?.shutDownPageContainer(1);
+      return;
+    case "open":
+      return openThread(effect.threadId);
+    case "answer":
+      return answer(effect.threadId, effect.requestId, effect.answers);
+    case "projects":
+      return loadProjects();
+    case "threads":
+      return loadThreads(effect.projectId);
+    case "listen":
+      return startListening();
+    case "stopListening":
+      await stopMicrophone();
+      return;
+    case "transcribe":
+      return transcribe();
+    case "prompt":
+      return send(`/api/threads/${encodeURIComponent(effect.threadId)}/prompt`, effect.message, "prompt failed");
+    case "launch":
+      return send(`/api/projects/${encodeURIComponent(effect.projectId)}/threads`, effect.message, "launch failed");
   }
-  if (effect.kind === "open") {
-    await openThread(effect.threadId);
-    return;
-  }
-  await answer(effect.threadId, effect.requestId, effect.answers);
 }
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -206,7 +230,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     credentials: "omit",
     signal: AbortSignal.timeout(15_000),
     ...init,
-    headers: { ...init.headers, authorization: `Bearer ${key}`, "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...init.headers, authorization: `Bearer ${key}` },
   });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return (await response.json()) as T;
@@ -215,7 +239,10 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 async function openThread(threadId: string): Promise<void> {
   try {
     const view = await api<ThreadView>(`/api/threads/${encodeURIComponent(threadId)}`);
-    if (state.screen.kind !== "inbox" && state.screen.threadId === threadId) setState({ ...state, view });
+    const { screen } = state;
+    if ((screen.kind === "thread" || screen.kind === "question") && screen.threadId === threadId) {
+      setState({ ...state, view });
+    }
   } catch {
     setState({ ...state, screen: { kind: "inbox" }, notice: "could not open thread" });
   }
@@ -229,6 +256,97 @@ async function answer(threadId: string, requestId: string, answers: Answers): Pr
     });
   } catch {
     setState({ ...state, notice: "answer failed" });
+  }
+}
+
+async function loadProjects(): Promise<void> {
+  try {
+    const { projects } = await api<{ projects: ProjectEntry[] }>("/api/projects");
+    if (state.screen.kind === "projects") setState({ ...state, projects });
+  } catch {
+    if (state.screen.kind === "projects")
+      setState({ ...state, screen: { kind: "inbox" }, notice: "projects unavailable" });
+  }
+}
+
+async function loadThreads(projectId: string): Promise<void> {
+  try {
+    const { entries } = await api<{ entries: ThreadEntry[] }>(`/api/projects/${encodeURIComponent(projectId)}/threads`);
+    if (state.screen.kind === "project" && state.screen.projectId === projectId) {
+      setState({ ...state, browse: { projectId, entries } });
+    }
+  } catch {
+    if (state.screen.kind === "project")
+      setState({ ...state, screen: { kind: "projects" }, notice: "threads unavailable" });
+  }
+}
+
+function voiceFailed(message: string): void {
+  const { screen } = state;
+  if (screen.kind === "voice") setState({ ...state, screen: { ...screen, phase: "failed", message } });
+}
+
+async function startListening(): Promise<void> {
+  const screen = state.screen;
+  if (!glasses) return voiceFailed("Voice prompts need the glasses.");
+  recording = [];
+  recordedBytes = 0;
+  // The glasses microphone only opens once a startup page exists, which render() guarantees.
+  const opened = await glasses.audioControl(true, AudioInputSource.Glasses).catch(() => false);
+  if (!opened && state.screen === screen) {
+    recording = null;
+    voiceFailed("The microphone did not open. Check the microphone permission.");
+  }
+}
+
+async function stopMicrophone(): Promise<Uint8Array[] | null> {
+  const chunks = recording;
+  recording = null;
+  if (chunks) await glasses?.audioControl(false).catch(() => false);
+  return chunks;
+}
+
+function onAudio(pcm: Uint8Array): void {
+  if (!recording || state.screen.kind !== "voice" || state.screen.phase !== "listening") return;
+  recording.push(pcm);
+  recordedBytes += pcm.length;
+  if (recordedBytes >= MAX_AUDIO_BYTES) onInput({ type: "click" });
+}
+
+async function transcribe(): Promise<void> {
+  const screen = state.screen;
+  const chunks = await stopMicrophone();
+  if (screen.kind !== "voice") return;
+  const total = chunks?.reduce((sum, chunk) => sum + chunk.length, 0) ?? 0;
+  if (!chunks || total < MIN_AUDIO_BYTES) return voiceFailed("That was too short.");
+  const audio = new Uint8Array(Math.min(total, MAX_AUDIO_BYTES));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, audio.length - offset);
+    audio.set(part, offset);
+    offset += part.length;
+  }
+  try {
+    const { text } = await api<{ text: string }>("/api/transcribe", {
+      method: "POST",
+      body: audio,
+      headers: { "content-type": "application/octet-stream" },
+      signal: AbortSignal.timeout(45_000),
+    });
+    // A double tap while waiting means the user moved on.
+    if (state.screen !== screen) return;
+    if (!text.trim()) return voiceFailed("I did not catch any words.");
+    setState({ ...state, screen: { kind: "confirm", target: screen.target, back: screen.back, text: text.trim() } });
+  } catch {
+    if (state.screen === screen) voiceFailed("Transcription failed. Check the bridge's speech-to-text setup.");
+  }
+}
+
+async function send(path: string, message: string, failure: string): Promise<void> {
+  try {
+    await api(path, { method: "POST", body: JSON.stringify({ message }) });
+  } catch {
+    setState({ ...state, notice: failure });
   }
 }
 
@@ -364,6 +482,7 @@ async function main(): Promise<void> {
   if (bridge) {
     glasses = bridge;
     bridge.onEvenHubEvent((event) => {
+      if (event.audioEvent) return onAudio(event.audioEvent.audioPcm);
       const input = toInput(event);
       if (input) onInput(input);
     });

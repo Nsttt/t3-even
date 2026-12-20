@@ -57,7 +57,7 @@ it("packages a clean store build after an isolated private build", { timeout: 60
     expect(json("app.generated.json")).toMatchObject({
       package_id: "org.example.public",
       version: app.version,
-      permissions: [{ name: "network", whitelist: ["https://public.test"] }],
+      permissions: [{ name: "network", whitelist: ["https://public.test"] }, { name: "g2-microphone" }],
     });
     expect(json(widget)).not.toHaveProperty("notify");
     expect(json(widget).data.request.url).toBe("https://public.test/api/widget");

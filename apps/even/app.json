@@ -13,6 +13,10 @@
       "whitelist": [
         "https://bridge.invalid"
       ]
+    },
+    {
+      "name": "g2-microphone",
+      "desc": "Records a spoken prompt or answer while the listening screen is open. Audio goes to your bridge for transcription."
     }
   ],
   "supported_languages": [
