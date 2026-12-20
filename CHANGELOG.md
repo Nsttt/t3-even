@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/Nsttt/t3-even/compare/v0.2.0...v0.3.0) (2026-12-20)
+
+
+### Features
+
+* browse threads and send voice prompts from the glasses ([8ff706d](https://github.com/Nsttt/t3-even/commit/8ff706d9f410f40725f39817d219f08fc2e60aef))
+
 ## [0.2.0](https://github.com/Nsttt/t3-even/compare/v0.1.2...v0.2.0) (2026-12-19)
 
 
